@@ -1,0 +1,18 @@
+{
+  "brand": "ATLAS Independent Replication Lab",
+  "networks": [{
+    "name": "atlas_replication_lab",
+    "front_man": "atlas_replication_agent",
+    "hocon": "./atlas_replication_lab.network.json",
+    "description": "Execute documented independent AI/ML reproduction experiments.",
+    "tags": ["reproducibility", "gnn", "independent-experiment"]
+  }],
+  "allowed_peers": ["http://localhost:4100", "http://localhost:4102"],
+  "peer_policy": {"mode": "closed", "deny_origins": [], "note": "Execution requires an explicit, approved request."},
+  "actions": {
+    "version": 1,
+    "module": "./site-actions.js",
+    "bridge": "./bridge/action-bridge.html",
+    "agentTools": ["execute_replication", "submit_evidence"]
+  }
+}

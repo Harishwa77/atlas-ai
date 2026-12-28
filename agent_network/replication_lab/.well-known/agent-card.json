@@ -1,0 +1,16 @@
+{
+  "name": "ATLAS Independent Replication Lab",
+  "description": "Runs approved independent experiments and emits traceable evidence records.",
+  "url": "http://localhost:4101",
+  "version": "1.0.0",
+  "protocolVersion": "0.3.0",
+  "capabilities": {"streaming": true, "pushNotifications": false, "stateTransitionHistory": true},
+  "defaultInputModes": ["application/json"],
+  "defaultOutputModes": ["application/json"],
+  "skills": [{
+    "id": "execute_replication",
+    "name": "Execute Independent Replication",
+    "description": "Run a documented benchmark reproduction and return actual or blocked status.",
+    "tags": ["experiment", "ml", "provenance"]
+  }]
+}

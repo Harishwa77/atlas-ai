@@ -1,0 +1,18 @@
+{
+  "brand": "ATLAS Verification and Adversarial Review Lab",
+  "networks": [{
+    "name": "atlas_verification_lab",
+    "front_man": "atlas_verification_agent",
+    "hocon": "./atlas_verification_lab.network.json",
+    "description": "Perform adversarial review, statistical checks, and evidence verification.",
+    "tags": ["adversarial-review", "statistics", "evidence"]
+  }],
+  "allowed_peers": ["http://localhost:4100", "http://localhost:4101"],
+  "peer_policy": {"mode": "closed", "deny_origins": [], "note": "Review outputs are evidence assessments, not scientific truth verdicts."},
+  "actions": {
+    "version": 1,
+    "module": "./site-actions.js",
+    "bridge": "./bridge/action-bridge.html",
+    "agentTools": ["run_adversarial_review", "verify_statistics", "verify_evidence"]
+  }
+}

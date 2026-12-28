@@ -1,0 +1,51 @@
+@import "./tailwind.generated.css";
+
+:root {
+  color-scheme: dark;
+  --background: #070b14;
+  --foreground: #e7edf7;
+  --panel: #0b111e;
+  --line: rgba(148, 163, 184, 0.12);
+  --muted: #91a0b5;
+}
+* { box-sizing: border-box; }
+html { min-height: 100%; background: var(--background); scroll-behavior: smooth; }
+body {
+  min-height: 100%;
+  margin: 0;
+  background:
+    radial-gradient(ellipse at 50% -20%, rgba(24, 53, 91, 0.28), transparent 45%),
+    var(--background);
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  font-feature-settings: "ss01" on;
+  -webkit-font-smoothing: antialiased;
+}
+button, input, textarea, select { font: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+:focus-visible { outline: 2px solid rgba(103, 232, 249, 0.8); outline-offset: 2px; }
+::selection { background: rgba(34, 211, 238, 0.28); color: #f8fafc; }
+
+.atlas-nav {
+  position: sticky;
+  z-index: 20;
+  top: 0;
+  border-color: var(--line);
+  background: rgba(7, 11, 20, 0.82);
+  backdrop-filter: blur(18px);
+}
+.atlas-hero { border-color: var(--line); }
+.atlas-card {
+  border-color: var(--line);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.08);
+}
+.atlas-app .rounded-xl.border { border-color: var(--line); }
+.atlas-tabs { scrollbar-width: thin; scrollbar-color: rgba(148, 163, 184, 0.25) transparent; }
+.atlas-tabs::-webkit-scrollbar { height: 5px; }
+.atlas-tabs::-webkit-scrollbar-thumb { border-radius: 999px; background: rgba(148, 163, 184, 0.25); }
+
+@media (max-width: 640px) {
+  .atlas-nav { padding-inline: 1rem; }
+  .atlas-hero { padding: 1.25rem; }
+}

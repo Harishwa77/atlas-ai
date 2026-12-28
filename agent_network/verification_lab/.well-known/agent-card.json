@@ -1,0 +1,16 @@
+{
+  "name": "ATLAS Verification and Adversarial Review Lab",
+  "description": "Independently assesses methods and evidence without claiming scientific truth from one run.",
+  "url": "http://localhost:4102",
+  "version": "1.0.0",
+  "protocolVersion": "0.3.0",
+  "capabilities": {"streaming": true, "pushNotifications": false, "stateTransitionHistory": true},
+  "defaultInputModes": ["application/json"],
+  "defaultOutputModes": ["application/json"],
+  "skills": [{
+    "id": "verify_evidence",
+    "name": "Verify Provenance Evidence",
+    "description": "Check cryptographic integrity and distinguish it from scientific validity.",
+    "tags": ["sha256", "ed25519", "provenance"]
+  }]
+}

@@ -1,0 +1,18 @@
+{
+  "brand": "ATLAS Claim Publisher",
+  "networks": [{
+    "name": "atlas_publisher",
+    "front_man": "atlas_claim_publisher",
+    "hocon": "./atlas_publisher.network.json",
+    "description": "Publish machine-readable scientific claims and Claim Passports.",
+    "tags": ["reproducibility", "scientific-claims", "claim-passport"]
+  }],
+  "allowed_peers": ["http://localhost:4101", "http://localhost:4102"],
+  "peer_policy": {"mode": "closed", "deny_origins": [], "note": "Agent communication requires visitor-side consent."},
+  "actions": {
+    "version": 1,
+    "module": "./site-actions.js",
+    "bridge": "./bridge/action-bridge.html",
+    "agentTools": ["publish_claim", "export_claim_passport"]
+  }
+}

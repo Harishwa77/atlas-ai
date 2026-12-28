@@ -1,0 +1,17 @@
+{
+  "name": "ATLAS Claim Publisher",
+  "description": "Publishes scientific claims as traceable Claim Passports for independent verification.",
+  "url": "http://localhost:4100",
+  "version": "1.0.0",
+  "protocolVersion": "0.3.0",
+  "capabilities": {"streaming": false, "pushNotifications": false, "stateTransitionHistory": true},
+  "defaultInputModes": ["text/plain", "application/json"],
+  "defaultOutputModes": ["application/json"],
+  "skills": [{
+    "id": "publish_claim",
+    "name": "Publish Scientific Claim",
+    "description": "Create a machine-readable claim and Claim Passport.",
+    "tags": ["scientific-verification", "claim-passport"]
+  }],
+  "extensions": {"agentic_web": {"manifest": "/agent-manifest.json", "bridge": "/bridge/action-bridge.html"}}
+}
