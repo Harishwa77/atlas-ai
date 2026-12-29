@@ -1,13 +1,22 @@
 {
-  "name": "agents2",
-  "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "name": "atlas-ai",
+  "version": "0.7.0",
+  "private": true,
+  "description": "ATLAS - Research-to-Paper Intelligence Platform",
+  "workspaces": [
+    "frontend"
+  ],
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "dev": "npm run dev --workspace=frontend",
+    "build": "npm run build --workspace=frontend",
+    "start": "npm run start --workspace=frontend",
+    "lint": "npm run lint --workspace=frontend"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "type": "commonjs"
+  "dependencies": {
+    "@google/genai": "^3.12.0",
+    "unpdf": "^3.1.0"
+  }
 }

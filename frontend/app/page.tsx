@@ -1,49 +1,35 @@
-﻿"use client";
+"use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { KnowledgeChatbot } from "@/components/atlas/KnowledgeChatbot";
+import { OverviewTab } from "@/components/atlas/OverviewTab";
+import {
+  AgentApiTab,
+  EvidenceReviewsTab,
+  ExportsSharingTab,
+  LiteratureResultsTab,
+} from "@/components/atlas/SecondaryTabs";
+import {
+  ApiKeyModal,
+  ConfirmModal,
+  EditProjectModal,
+  NewProjectModal,
+} from "@/components/atlas/WorkspaceModals";
+import {
+  TABS,
+  type Capabilities,
+  type DemoExperimentResponse,
+  type EvidenceItem,
+  type JobItem,
+  type JobResponse,
+  type LatexTemplate,
+  type LiteratureCheckResponse,
+  type Project,
+  type Tab,
+} from "@/lib/atlas/client-types";
 
-const API = process.env.NEXT_PUBLIC_ATLAS_API ?? "http://127.0.0.1:8000";
+const API = (process.env.NEXT_PUBLIC_ATLAS_API ?? "").replace(/\/$/, "");
 let API_KEY = "";
-
-type Evidence = { kind?: string; locator?: string; snippet?: string; label?: string };
-type EvidenceItem = Evidence & { source_type?: string; source_id?: string; source_title?: string };
-type AlignmentRow = { paper: string; category: string; item: string; status: string; confidence: number; paper_evidence?: Evidence; code_evidence?: Evidence; note?: string };
-type Gap = { priority: string; title: string; why_it_matters: string; suggested_action: string; evidence?: Evidence[] };
-type Novelty = { title: string; type: string; confidence: number; status: string; description: string; validation_needed: string; evidence?: Evidence[]; external_overlap?: number; closest_external_work?: string | null; external_literature_checked?: boolean };
-type RoadmapItem = { id: string; priority: string; action: string; goal: string; success_criteria: string };
-type AgentStep = { agent: string; status: string; message: string; evidence_count: number };
-type Analysis = {
-  alignment: AlignmentRow[];
-  gaps: Gap[];
-  novelty_candidates: Novelty[];
-  roadmap: RoadmapItem[];
-  readiness: { score: number; label: string; breakdown: { paper_alignment: number; repo_maturity: number; evidence_density: number }; note: string };
-  limitations: string[];
-  summary?: { implemented: number; partial: number; missing: number; unclear: number; evidence_count: number };
-  agent_trace?: AgentStep[];
-  analysis_engine?: string;
-  generated_at?: string;
-  project_review?: { pros: string[]; cons: string[]; possible_innovations: string[]; publication_guidance: string[]; evidence_note?: string } | null;
-};
-type Paper = {
-  id: string; title: string; url?: string | null; doi?: string | null; analysis_note?: string;
-  pdf?: { total_pages?: number; extracted_pages?: number; char_count?: number; engine?: string; ocr_used?: boolean; scanned_or_image_only?: boolean; identifiers?: { arxiv_id?: string | null; doi?: string | null } } | null;
-  summary?: { methods?: string[]; datasets?: string[]; metrics?: string[]; baselines?: string[]; reported_claims?: string[]; reported_results?: { metric: string; value: string }[]; sections?: { section: string; page: number }[] };
-};
-type RepoAnalysis = { repo_url: string; commit_hash?: string | null; file_count: number; languages: string[]; signals: Record<string, boolean>; detected: Record<string, string[]>; research_summary?: string; analysis_note?: string };
-type Draft = { title: string; sections: { abstract: string; contributions_candidate: string[]; experiments_and_results: { status: string; required: string[]; note: string } }; next_actions: string[] };
-type Review = { id: string; item_type: string; item_key: string; decision: string; note?: string; created_at: string };
-type MeasuredResult = { id: string; source: string; row: number; fields: Record<string, string>; created_at: string };
-type ChatMessage = { role: "user" | "assistant"; content: string; provider?: string; created_at?: string };
-type LiteratureWork = { title: string; authors?: string[]; year?: number | null; venue?: string | null; doi?: string | null; url?: string | null; open_access_url?: string | null; open_access?: boolean; source?: string; overlap?: number; matching_terms?: string[] };
-type NewsItem = { title: string; url: string; published_at?: string | null; source?: string; domain?: string; language?: string };
-type LiteratureCheck = { query: string; works: LiteratureWork[]; news?: NewsItem[]; ranked_works?: LiteratureWork[]; ranked_news?: NewsItem[]; sources_queried?: string[]; news_sources_queried?: string[]; errors?: string[]; checked_at?: string };
-type Capabilities = { version: string; storage: string; auth_required: boolean; llm: { enabled: boolean; model: string }; ocr: { available: boolean }; exports: string[]; features: string[] };
-type Project = {
-  id: string; name: string; domain: string; target_venue?: string | null; research_question?: string | null; created_at: string;
-  papers: Paper[]; repo_analysis?: RepoAnalysis | null; analysis?: Analysis | null; paper_draft?: Draft | null;
-  literature_check?: LiteratureCheck | null; measured_results?: MeasuredResult[]; reviews?: Review[]; share_url?: string | null;
-};
 
 function authHeaders(extra?: HeadersInit): HeadersInit {
   const h = new Headers(extra || {});
@@ -53,61 +39,60 @@ function authHeaders(extra?: HeadersInit): HeadersInit {
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method || "GET").toUpperCase();
-  const res = await fetch(`${API}${path}`, { ...init, headers: authHeaders(init?.headers) });
+  const res = await fetch(`${API}${path}`, {
+    ...init,
+    headers: authHeaders(init?.headers),
+  });
   if (!res.ok) {
     const body = await res.text();
     let detail = body;
-    try { detail = JSON.parse(body).detail || body; } catch { /* keep the original response text */ }
+    try {
+      const parsed = JSON.parse(body) as { detail?: string };
+      detail = parsed.detail || body;
+    } catch {
+      // Keep original text
+    }
     throw new Error(`${method} ${path} failed (${res.status})${detail ? `: ${detail}` : ""}`);
   }
   const ct = res.headers.get("content-type") || "";
   return (ct.includes("application/json") ? await res.json() : await res.text()) as T;
 }
 
-function badge(status: string) {
-  const s = status.toLowerCase();
-  if (s.includes("implement")) return "border-emerald-400/30 bg-emerald-400/10 text-emerald-300";
-  if (s.includes("partial")) return "border-amber-400/30 bg-amber-400/10 text-amber-200";
-  if (s.includes("missing") || s.includes("overlap")) return "border-rose-400/30 bg-rose-400/10 text-rose-200";
-  return "border-slate-400/20 bg-slate-400/10 text-slate-300";
+function getInitialErrorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
 }
-function prioBadge(p: string) {
-  if (p === "P0") return "bg-rose-400/15 text-rose-200 border border-rose-400/20";
-  if (p === "P1") return "bg-amber-400/15 text-amber-200 border border-amber-400/20";
-  return "bg-slate-400/10 text-slate-300 border border-slate-400/20";
-}
-const TABS = ["Workspace", "Evidence & Reviews", "Literature & Results", "Exports & Sharing", "Research Chat", "Agent API"] as const;
-type Tab = (typeof TABS)[number];
 
 export default function Home() {
   const [projects, setProjects] = useState<Project[]>([]);
-  const [selectedId, setSelectedId] = useState<string>("");
+  const [selectedId, setSelectedId] = useState("");
   const [project, setProject] = useState<Project | null>(null);
   const [caps, setCaps] = useState<Capabilities | null>(null);
-  const [tab, setTab] = useState<Tab>("Workspace");
+  const [tab, setTab] = useState<Tab>("Overview");
   const [status, setStatus] = useState("Ready");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [apiKey, setApiKey] = useState("");
+  const [darkMode, setDarkMode] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [editProjectOpen, setEditProjectOpen] = useState(false);
+  const [apiKeyOpen, setApiKeyOpen] = useState(false);
+  const [chatDrawerOpen, setChatDrawerOpen] = useState(false);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    destructive?: boolean;
+    onConfirm: () => void;
+  } | null>(null);
+  const [quickRepoUrl, setQuickRepoUrl] = useState("");
 
-  const [name, setName] = useState("My Research Project");
-  const [domain, setDomain] = useState("AI/ML");
-  const [venue, setVenue] = useState("");
-  const [question, setQuestion] = useState("");
-  const [paperTitle, setPaperTitle] = useState("");
-  const [paperUrl, setPaperUrl] = useState("");
-  const [paperText, setPaperText] = useState("");
-  const [paperFile, setPaperFile] = useState<File | null>(null);
-  const [pdfFiles, setPdfFiles] = useState<File[]>([]);
-  const [dragOver, setDragOver] = useState(false);
   const [useOcr, setUseOcr] = useState(false);
   const [useLlm, setUseLlm] = useState(true);
-  const [repoUrl, setRepoUrl] = useState("");
-  const [zipFile, setZipFile] = useState<File | null>(null);
   const [draftMd, setDraftMd] = useState("");
   const [bibTxt, setBibTxt] = useState("");
+  const [latexTemplate, setLatexTemplate] = useState<LatexTemplate>("article");
   const [demoResult, setDemoResult] = useState("");
-
   const [literatureQuery, setLiteratureQuery] = useState("");
   const [literatureAsync, setLiteratureAsync] = useState(false);
   const [evidenceQuery, setEvidenceQuery] = useState("");
@@ -116,778 +101,1292 @@ export default function Home() {
   const [resultsFile, setResultsFile] = useState<File | null>(null);
   const [resultsJson, setResultsJson] = useState("");
   const [shareUrl, setShareUrl] = useState("");
+  const [shareJsonUrl, setShareJsonUrl] = useState("");
   const [agentTask, setAgentTask] = useState("summarize");
   const [agentOutput, setAgentOutput] = useState("");
   const [jobInfo, setJobInfo] = useState("");
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-  const [chatInput, setChatInput] = useState("");
-  const [geminiEnabled, setGeminiEnabled] = useState(false);
+  const [jobs, setJobs] = useState<JobItem[]>([]);
 
-  useEffect(() => {
-    const saved = window.localStorage.getItem("atlas_api_key") || "";
-    setApiKey(saved); API_KEY = saved;
-    api<Capabilities & { gemini?: { enabled: boolean } }>("/api/v1/capabilities").then((c) => { setCaps(c); setGeminiEnabled(Boolean(c.gemini?.enabled)); }).catch(() => {});
+  const loadJobs = useCallback(async () => {
+    try {
+      const list = await api<JobItem[]>("/api/v1/jobs");
+      setJobs(Array.isArray(list) ? list : []);
+    } catch {
+      // ignore jobs fetch failures on boot or auth lock
+    }
   }, []);
 
-  async function loadProject(id: string) {
+  const loadProject = useCallback(async (id: string) => {
     const p = await api<Project>(`/api/v1/projects/${id}`);
     setProject(p);
-    setShareUrl(p.share_url ? `${API}${p.share_url}` : "");
-    const chat = await api<{ messages: ChatMessage[]; gemini: boolean }>(`/api/v1/projects/${id}/chat`);
-    setChatMessages(chat.messages || []);
-    setGeminiEnabled(chat.gemini);
-  }
-  async function refreshProjects(select?: string) {
-    const list = await api<Project[]>("/api/v1/projects");
-    setProjects(list);
-    const id = select || selectedId || list[0]?.id || "";
-    if (id) { setSelectedId(id); await loadProject(id); } else setProject(null);
-  }
-  useEffect(() => { refreshProjects().catch((e) => setError(String(e.message || e))); }, []);
-  useEffect(() => { if (selectedId) loadProject(selectedId).catch((e) => setError(String(e.message || e))); }, [selectedId]);
+    const origin = API || window.location.origin;
+    setShareUrl(p.share_url ? `${origin}${p.share_url}` : "");
+    setShareJsonUrl(p.share_json_url ? `${origin}${p.share_json_url}` : "");
+    if (p.paper_draft?.latex_template) {
+      setLatexTemplate(p.paper_draft.latex_template);
+    }
+    if (p.paper_draft?.custom_markdown) {
+      setDraftMd(p.paper_draft.custom_markdown);
+    } else if (p.paper_draft) {
+      try {
+        setDraftMd(await api<string>(`/api/v1/projects/${id}/paper/export.md`));
+      } catch {
+        setDraftMd("");
+      }
+    } else {
+      setDraftMd("");
+    }
+    if (p.papers && p.papers.length > 0) {
+      try {
+        setBibTxt(await api<string>(`/api/v1/projects/${id}/paper/export.bib`));
+      } catch {
+        setBibTxt("");
+      }
+    } else {
+      setBibTxt("");
+    }
+  }, []);
+
+  const refreshProjects = useCallback(
+    async (select?: string) => {
+      const list = await api<Project[]>("/api/v1/projects");
+      setProjects(list);
+      const id = select || selectedId || list[0]?.id || "";
+      if (id) {
+        setSelectedId(id);
+        await loadProject(id);
+      } else {
+        setProject(null);
+      }
+    },
+    [loadProject, selectedId]
+  );
+
+  // Restore theme & API key on mount and fetch initial workspace data
+  useEffect(() => {
+    let active = true;
+    const savedTheme = window.localStorage.getItem("atlas_theme");
+    const prefersDark =
+      savedTheme === "dark" ||
+      (!savedTheme && window.matchMedia?.("(prefers-color-scheme: dark)").matches);
+    document.documentElement.classList.toggle("dark", Boolean(prefersDark));
+
+    const savedKey = window.localStorage.getItem("atlas_api_key") || "";
+    API_KEY = savedKey;
+
+    void (async () => {
+      if (active) {
+        setDarkMode(Boolean(prefersDark));
+        setApiKey(savedKey);
+      }
+      try {
+        const c = await api<Capabilities>("/api/v1/capabilities");
+        if (active) setCaps(c);
+      } catch {
+        // Capabilities are optional on boot
+      }
+      try {
+        const list = await api<Project[]>("/api/v1/projects");
+        if (!active) return;
+        setProjects(list);
+        if (list[0]?.id) {
+          setSelectedId(list[0].id);
+          await loadProject(list[0].id);
+        }
+        await loadJobs();
+      } catch (e) {
+        if (active) setError(getInitialErrorMessage(e));
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [loadJobs, loadProject]);
+
+  const toggleTheme = () => {
+    const next = !darkMode;
+    setDarkMode(next);
+    document.documentElement.classList.toggle("dark", next);
+    window.localStorage.setItem("atlas_theme", next ? "dark" : "light");
+  };
+
+  const saveApiKey = (nextKey: string) => {
+    setApiKey(nextKey);
+    API_KEY = nextKey;
+    window.localStorage.setItem("atlas_api_key", nextKey);
+    setError("");
+    void refreshProjects().catch((e) => setError(getInitialErrorMessage(e)));
+  };
 
   const analysis = project?.analysis || null;
   const readiness = analysis?.readiness;
   const summary = analysis?.summary;
-  const stats = useMemo(() => ([
-    ["Papers", project?.papers?.length ?? 0],
-    ["Repo files", project?.repo_analysis?.file_count ?? 0],
-    ["Gaps", analysis?.gaps?.length ?? 0],
-    ["Novelty candidates", analysis?.novelty_candidates?.length ?? 0],
-  ]), [project, analysis]);
 
-  async function run(action: () => Promise<void>, ok: string) {
-    setBusy(true); setError(""); setStatus("Working...");
-    try { await action(); setStatus(ok); } catch (e: any) { setError(e.message || String(e)); setStatus("Error"); } finally { setBusy(false); }
-  }
+  const stats = useMemo(
+    () => [
+      ["Papers", project?.papers?.length ?? 0],
+      ["Repository files", project?.repo_analysis?.file_count ?? 0],
+      ["Open gaps", analysis?.gaps?.length ?? 0],
+      ["Novelty candidates", analysis?.novelty_candidates?.length ?? 0],
+    ],
+    [project, analysis]
+  );
 
-  function downloadExport(fmt: string) {
-    if (!selectedId) return;
-    return run(async () => {
-      const res = await fetch(`${API}/api/v1/projects/${selectedId}/paper/export.${fmt}`, { headers: authHeaders() });
-      if (!res.ok) throw new Error((await res.text()) || `Export failed (${res.status})`);
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url; a.download = `atlas-${selectedId}.${fmt}`; a.click();
-      URL.revokeObjectURL(url);
-      setStatus(`Downloaded .${fmt}`);
-    }, `Exported .${fmt}`);
-  }
+  const run = async (action: () => Promise<void>, okLabel: string) => {
+    setBusy(true);
+    setError("");
+    setStatus("Working…");
+    try {
+      await action();
+      setStatus(okLabel);
+    } catch (e) {
+      setError(getInitialErrorMessage(e));
+      setStatus("Needs attention");
+    } finally {
+      setBusy(false);
+    }
+  };
 
-  const createProject = () => run(async () => {
-    const p = await api<Project>("/api/v1/projects", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, domain, target_venue: venue || null, research_question: question || null }) });
-    await refreshProjects(p.id);
-  }, "Project created");
+  const selectProject = (id: string) => {
+    setSelectedId(id);
+    setSidebarOpen(false);
+    setDraftMd("");
+    setBibTxt("");
+    setEvidenceItems([]);
+    void run(async () => {
+      await loadProject(id);
+    }, "Project loaded");
+  };
 
-  const createAndAnalyzeRepo = () => {
-    const url = repoUrl.trim();
-    if (!url) return;
-    return run(async () => {
-      const repoName = url.replace(/\/+$/, "").split("/").pop()?.replace(/\.git$/i, "") || "GitHub Research Project";
+  const createProject = async (input: {
+    name: string;
+    domain: string;
+    venue: string;
+    question: string;
+    repoUrl?: string;
+  }) => {
+    await run(async () => {
+      const repoUrl = (input.repoUrl || "").trim();
+      const repoName = repoUrl
+        ? repoUrl.replace(/\/+$/, "").split("/").pop()?.replace(/\.git$/i, "") || input.name
+        : input.name;
       const p = await api<Project>("/api/v1/projects", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name === "My Research Project" ? repoName : name, domain, target_venue: venue || null, research_question: question || null }),
+        body: JSON.stringify({
+          name: input.name === "My Research Project" && repoUrl ? repoName : input.name,
+          domain: input.domain,
+          target_venue: input.venue || null,
+          research_question: input.question || null,
+        }),
       });
-      setSelectedId(p.id);
-      await api(`/api/v1/projects/${p.id}/repo/connect`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo_url: url }) });
-      await api(`/api/v1/projects/${p.id}/analyze`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ use_llm: useLlm }) });
+      if (repoUrl) {
+        await api(`/api/v1/projects/${p.id}/repo/connect`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ repo_url: repoUrl }),
+        });
+        await api(`/api/v1/projects/${p.id}/analyze`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ use_llm: useLlm }),
+        });
+      }
       await refreshProjects(p.id);
-      setTab("Workspace");
-    }, "GitHub project analyzed");
+      setTab("Overview");
+    }, input.repoUrl ? "Repository analyzed" : "Workspace created");
   };
 
-  const deleteProject = (p: Project) => { if (!window.confirm(`Delete project “${p.name}” and its saved project data and chat history? This cannot be undone.`)) return; return run(async () => {
-    await api(`/api/v1/projects/${p.id}`, { method: "DELETE" });
-    const remaining = await api<Project[]>("/api/v1/projects");
-    setProjects(remaining);
-    if (selectedId === p.id) {
-      const nextId = remaining[0]?.id || "";
-      setSelectedId(nextId);
-      if (nextId) await loadProject(nextId);
-      else { setProject(null); setChatMessages([]); setShareUrl(""); }
-    }
-  }, "Project deleted"); };
+  const quickAnalyzeRepo = () => {
+    const url = quickRepoUrl.trim();
+    if (!url) return;
+    void createProject({
+      name: "My Research Project",
+      domain: "AI/ML",
+      venue: "",
+      question: "",
+      repoUrl: url,
+    }).then(() => setQuickRepoUrl(""));
+  };
 
-  const loadDemo = () => run(async () => { const p = await api<Project>("/api/v1/projects/seed-demo", { method: "POST" }); await refreshProjects(p.id); }, "Demo project loaded");
+  const updateProject = async (input: {
+    name: string;
+    domain: string;
+    target_venue: string;
+    research_question: string;
+  }) => {
+    if (!selectedId) return;
+    await run(async () => {
+      await api(`/api/v1/projects/${selectedId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: input.name,
+          domain: input.domain,
+          target_venue: input.target_venue || null,
+          research_question: input.research_question || null,
+        }),
+      });
+      await refreshProjects(selectedId);
+    }, "Workspace updated");
+  };
 
-  const addPaper = () => { if (!selectedId) return; return run(async () => {
-    if (paperFile) {
-      const fd = new FormData(); fd.append("file", paperFile); if (paperTitle) fd.append("title", paperTitle);
-      fd.append("use_ocr", String(useOcr)); fd.append("use_llm", String(useLlm));
-      await api(`/api/v1/projects/${selectedId}/papers/upload${paperTitle ? `?title=${encodeURIComponent(paperTitle)}` : ""}`, { method: "POST", body: fd });
-    } else {
-      await api(`/api/v1/projects/${selectedId}/papers/import`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: paperTitle || null, url: paperUrl || null, text: paperText, use_llm: useLlm }) });
-    }
-    setPaperTitle(""); setPaperUrl(""); setPaperText(""); setPaperFile(null); await loadProject(selectedId);
-  }, "Paper added"); };
+  const deleteProject = (p: Project) => {
+    setConfirmState({
+      title: "Delete workspace",
+      message: `Delete project “${p.name}” and its saved history? This cannot be undone.`,
+      confirmLabel: "Delete project",
+      destructive: true,
+      onConfirm: () => {
+        setConfirmState(null);
+        void run(async () => {
+          await api(`/api/v1/projects/${p.id}`, { method: "DELETE" });
+          const remaining = await api<Project[]>("/api/v1/projects");
+          setProjects(remaining);
+          if (selectedId === p.id) {
+            const nextId = remaining[0]?.id || "";
+            setSelectedId(nextId);
+            if (nextId) await loadProject(nextId);
+            else {
+              setProject(null);
+              setShareUrl("");
+              setShareJsonUrl("");
+              setDraftMd("");
+              setBibTxt("");
+            }
+          }
+        }, "Project deleted");
+      },
+    });
+  };
 
-  const uploadPdfs = () => {
-    if (!selectedId || pdfFiles.length === 0) return;
-    return run(async () => {
+  const loadDemo = () => {
+    void run(async () => {
+      const p = await api<Project>("/api/v1/projects/seed-demo", { method: "POST" });
+      await refreshProjects(p.id);
+      setTab("Overview");
+      setSidebarOpen(false);
+    }, "Demo project loaded");
+  };
+
+  const addPaperText = async (input: {
+    title: string;
+    url: string;
+    text: string;
+    file: File | null;
+  }) => {
+    if (!selectedId) return;
+    await run(async () => {
+      if (input.file) {
+        const fd = new FormData();
+        fd.append("file", input.file);
+        if (input.title) fd.append("title", input.title);
+        fd.append("use_ocr", String(useOcr));
+        fd.append("use_llm", String(useLlm));
+        await api(
+          `/api/v1/projects/${selectedId}/papers/upload${
+            input.title ? `?title=${encodeURIComponent(input.title)}` : ""
+          }`,
+          { method: "POST", body: fd }
+        );
+      } else {
+        await api(`/api/v1/projects/${selectedId}/papers/import`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: input.title || null,
+            url: input.url || null,
+            text: input.text,
+            use_llm: useLlm,
+          }),
+        });
+      }
+      await loadProject(selectedId);
+    }, "Paper added");
+  };
+
+  const uploadPdfs = async (files: File[]) => {
+    if (!selectedId || files.length === 0) return;
+    await run(async () => {
       const fd = new FormData();
-      pdfFiles.forEach((f) => fd.append("files", f));
-      fd.append("use_ocr", String(useOcr)); fd.append("use_llm", String(useLlm));
-      const result = await api<{ uploaded: number }>(`/api/v1/projects/${selectedId}/papers/upload-many`, { method: "POST", body: fd });
-      setPdfFiles([]);
+      files.forEach((f) => fd.append("files", f));
+      fd.append("use_ocr", String(useOcr));
+      fd.append("use_llm", String(useLlm));
+      const result = await api<{ uploaded: number }>(
+        `/api/v1/projects/${selectedId}/papers/upload-many`,
+        { method: "POST", body: fd }
+      );
       await loadProject(selectedId);
       setStatus(`Uploaded ${result.uploaded} PDF(s)`);
     }, "PDFs analyzed");
   };
 
-  const connectRepo = () => { if (!selectedId || !repoUrl.trim()) return; return run(async () => {
-    await api(`/api/v1/projects/${selectedId}/repo/connect`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo_url: repoUrl }) });
-    await api(`/api/v1/projects/${selectedId}/analyze`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ use_llm: useLlm }) });
-    await loadProject(selectedId);
-  }, "Repo, papers, and current research analyzed"); };
+  const connectRepo = async (url: string) => {
+    if (!selectedId || !url.trim()) return;
+    await run(async () => {
+      await api(`/api/v1/projects/${selectedId}/repo/connect`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repo_url: url }),
+      });
+      await api(`/api/v1/projects/${selectedId}/analyze`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ use_llm: useLlm }),
+      });
+      await loadProject(selectedId);
+    }, "Repository analyzed");
+  };
 
-  const uploadZip = () => { if (!selectedId || !zipFile) return; return run(async () => {
-    const fd = new FormData(); fd.append("file", zipFile);
-    await api(`/api/v1/projects/${selectedId}/repo/upload-zip`, { method: "POST", body: fd });
-    await api(`/api/v1/projects/${selectedId}/analyze`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ use_llm: useLlm }) });
-    setZipFile(null); await loadProject(selectedId);
-  }, "ZIP, papers, and current research analyzed"); };
+  const uploadZip = async (file: File) => {
+    if (!selectedId) return;
+    await run(async () => {
+      const fd = new FormData();
+      fd.append("file", file);
+      await api(`/api/v1/projects/${selectedId}/repo/upload-zip`, { method: "POST", body: fd });
+      await api(`/api/v1/projects/${selectedId}/analyze`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ use_llm: useLlm }),
+      });
+      await loadProject(selectedId);
+    }, "ZIP archive analyzed");
+  };
 
-  const analyze = () => { if (!selectedId) return; return run(async () => { await api(`/api/v1/projects/${selectedId}/analyze`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ use_llm: useLlm }) }); await loadProject(selectedId); }, "Analysis complete"); };
-  const analyzeAsync = () => { if (!selectedId) return; return run(async () => {
-    const job = await api<{ id: string; status: string }>(`/api/v1/projects/${selectedId}/analyze/async`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ use_llm: useLlm }) });
-    setJobInfo(`Job ${job.id}: ${job.status}. Poll /api/v1/jobs/${job.id}`);
-  }, "Analysis queued"); };
-  const makeDraft = () => { if (!selectedId) return; return run(async () => {
-    await api(`/api/v1/projects/${selectedId}/paper/draft`, { method: "POST" });
-    setDraftMd(await api<string>(`/api/v1/projects/${selectedId}/paper/export.md`));
-    setBibTxt(await api<string>(`/api/v1/projects/${selectedId}/paper/export.bib`));
-    await loadProject(selectedId);
-  }, "Draft generated"); };
-  const deletePaper = (paperId: string) => { if (!selectedId) return; return run(async () => { await api(`/api/v1/projects/${selectedId}/papers/${paperId}`, { method: "DELETE" }); await loadProject(selectedId); }, "Paper removed"); };
-  const runDemo = () => run(async () => { const r = await api<any>(`/api/v1/experiments/run-demo`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ benchmark: "Cora", seeds: [41, 42, 43], execute_real: true }) }); setDemoResult(JSON.stringify(r.metrics ?? r, null, 2)); }, "Demo experiment finished");
+  const analyze = () => {
+    if (!selectedId) return;
+    void run(async () => {
+      await api(`/api/v1/projects/${selectedId}/analyze`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ use_llm: useLlm }),
+      });
+      await loadProject(selectedId);
+    }, "Analysis complete");
+  };
 
-  const inspectEvidence = () => { if (!selectedId) return; return run(async () => {
-    const qs = new URLSearchParams();
-    if (evidenceQuery.trim()) qs.set("q", evidenceQuery.trim());
-    if (evidenceKind.trim()) qs.set("kind", evidenceKind.trim());
-    const res = await api<{ items: EvidenceItem[] }>(`/api/v1/projects/${selectedId}/evidence?${qs}`);
-    setEvidenceItems(res.items);
-  }, "Evidence loaded"); };
+  const analyzeAsync = () => {
+    if (!selectedId) return;
+    void run(async () => {
+      const job = await api<JobResponse>(`/api/v1/projects/${selectedId}/analyze/async`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ use_llm: useLlm }),
+      });
+      setJobInfo(`Queued job ${job.id} (${job.status})`);
+      await loadJobs();
+    }, "Analysis queued");
+  };
 
-  const addReview = (item_type: string, item_key: string, decision: string) => { if (!selectedId) return; return run(async () => {
-    await api(`/api/v1/projects/${selectedId}/reviews`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ item_type, item_key, decision }) });
-    await loadProject(selectedId);
-  }, `Review: ${decision}`); };
-  const deleteReview = (reviewId: string) => { if (!selectedId) return; return run(async () => { await api(`/api/v1/projects/${selectedId}/reviews/${reviewId}`, { method: "DELETE" }); await loadProject(selectedId); }, "Review removed"); };
+  const makeDraft = () => {
+    if (!selectedId) return;
+    void run(async () => {
+      await api(`/api/v1/projects/${selectedId}/paper/draft`, { method: "POST" });
+      setDraftMd(await api<string>(`/api/v1/projects/${selectedId}/paper/export.md`));
+      setBibTxt(await api<string>(`/api/v1/projects/${selectedId}/paper/export.bib`));
+      await loadProject(selectedId);
+    }, "Draft generated");
+  };
 
-  const runLiteratureCheck = () => { if (!selectedId) return; return run(async () => {
-    const res = await api<any>(`/api/v1/projects/${selectedId}/literature-check`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: literatureQuery.trim() || null, async_mode: literatureAsync }) });
-    if (literatureAsync) setJobInfo(`Job ${res.id}: ${res.status}. Poll /api/v1/jobs/${res.id}`);
-    else setStatus(`Literature check: ${(res.works || []).length} work(s)`);
-    await loadProject(selectedId);
-  }, "Literature check complete"); };
+  const saveDraft = async (markdown: string, template: LatexTemplate) => {
+    if (!selectedId) return;
+    await run(async () => {
+      await api(`/api/v1/projects/${selectedId}/paper/draft`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ custom_markdown: markdown, latex_template: template }),
+      });
+      setDraftMd(markdown);
+      setLatexTemplate(template);
+      await loadProject(selectedId);
+    }, "Draft saved");
+  };
 
-  const uploadResults = () => { if (!selectedId) return; return run(async () => {
-    if (resultsFile) {
-      const fd = new FormData(); fd.append("file", resultsFile);
-      await api(`/api/v1/projects/${selectedId}/results/upload`, { method: "POST", body: fd });
-      setResultsFile(null);
-    } else if (resultsJson.trim()) {
-      await api(`/api/v1/projects/${selectedId}/results`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: "pasted JSON", results: JSON.parse(resultsJson) }) });
-      setResultsJson("");
-    } else throw new Error("Choose a CSV/JSON file or paste a JSON array of result rows");
-    await loadProject(selectedId);
-  }, "Measured results added"); };
-  const deleteResult = (resultId: string) => { if (!selectedId) return; return run(async () => { await api(`/api/v1/projects/${selectedId}/results/${resultId}`, { method: "DELETE" }); await loadProject(selectedId); }, "Result removed"); };
+  const resetDraft = async () => {
+    if (!selectedId) return;
+    await run(async () => {
+      await api(`/api/v1/projects/${selectedId}/paper/draft`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reset_custom: true }),
+      });
+      setDraftMd(await api<string>(`/api/v1/projects/${selectedId}/paper/export.md`));
+      await loadProject(selectedId);
+    }, "Draft reset to auto-generated");
+  };
 
-  const createShare = () => { if (!selectedId) return; return run(async () => {
-    const res = await api<{ url: string }>(`/api/v1/projects/${selectedId}/share`, { method: "POST" });
-    setShareUrl(`${API}${res.url}`);
-  }, "Share link ready"); };
-  const deleteShare = () => { if (!selectedId) return; return run(async () => { await api(`/api/v1/projects/${selectedId}/share`, { method: "DELETE" }); setShareUrl(""); await loadProject(selectedId); }, "Share link revoked"); };
+  const rewriteDraftSection = async (
+    sectionName: string,
+    content: string,
+    instruction: string
+  ): Promise<string> => {
+    const res = await api<{ rewritten: string }>("/api/draft/rewrite", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        projectId: selectedId || null,
+        sectionName,
+        content,
+        instruction,
+      }),
+    });
+    return res.rewritten;
+  };
 
-  const invokeAgent = () => run(async () => {
-    const res = await api<any>("/api/v1/agent/invoke", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ task: agentTask, project_id: selectedId || null, use_llm: useLlm }) });
-    setAgentOutput(JSON.stringify(res, null, 2));
-  }, `Agent task '${agentTask}' completed`);
+  const downloadExport = (fmt: string, tpl?: LatexTemplate) => {
+    if (!selectedId) return;
+    const chosenTemplate = tpl || latexTemplate;
+    const suffix =
+      fmt === "tex" || fmt === "zip" ? `?template=${encodeURIComponent(chosenTemplate)}` : "";
+    void run(async () => {
+      const res = await fetch(
+        `${API}/api/v1/projects/${selectedId}/paper/export.${fmt}${suffix}`,
+        { headers: authHeaders() }
+      );
+      if (!res.ok) throw new Error((await res.text()) || `Export failed (${res.status})`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `atlas-${selectedId}.${fmt}`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }, `Exported .${fmt}`);
+  };
 
-  const sendChat = () => { if (!selectedId || !chatInput.trim()) return; return run(async () => {
-    const result = await api<{ messages: ChatMessage[]; provider: string }>(`/api/v1/projects/${selectedId}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: chatInput.trim(), use_context: true }) });
-    setChatMessages(result.messages || []);
-    setChatInput("");
-  }, "Chat reply ready"); };
-  const clearChat = () => { if (!selectedId || !window.confirm("Delete the chat history for this project? This cannot be undone.")) return; return run(async () => {
-    await api(`/api/v1/projects/${selectedId}/chat`, { method: "DELETE" });
-    setChatMessages([]);
-  }, "Chat cleared"); };
+  const deletePaper = (paperId: string) => {
+    if (!selectedId) return;
+    void run(async () => {
+      await api(`/api/v1/projects/${selectedId}/papers/${paperId}`, { method: "DELETE" });
+      await loadProject(selectedId);
+    }, "Paper removed");
+  };
 
-  const reviewButtons = (itemType: string, key: string) => (
-    <div className="mt-2 flex flex-wrap gap-1.5">
-      {["accept", "needs_evidence", "defer", "reject"].map((d) => (
-        <button key={d} onClick={() => addReview(itemType, key, d)} disabled={busy} className="rounded border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-slate-300 hover:border-cyan-400/40 hover:text-cyan-200 disabled:opacity-50">{d}</button>
-      ))}
-    </div>
-  );
+  const runDemo = () => {
+    void run(async () => {
+      const r = await api<DemoExperimentResponse>("/api/v1/experiments/run-demo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ benchmark: "Cora", seeds: [41, 42, 43], execute_real: true }),
+      });
+      setDemoResult(JSON.stringify(r.metrics ?? r, null, 2));
+      setTab("Literature & Results");
+    }, "Demo check complete");
+  };
+
+  const inspectEvidence = () => {
+    if (!selectedId) return;
+    void run(async () => {
+      const qs = new URLSearchParams();
+      if (evidenceQuery.trim()) qs.set("q", evidenceQuery.trim());
+      if (evidenceKind.trim()) qs.set("kind", evidenceKind.trim());
+      const res = await api<{ items: EvidenceItem[] }>(
+        `/api/v1/projects/${selectedId}/evidence?${qs.toString()}`
+      );
+      setEvidenceItems(res.items);
+    }, "Evidence loaded");
+  };
+
+  const addReview = (item_type: string, item_key: string, decision: string) => {
+    if (!selectedId) return;
+    void run(async () => {
+      await api(`/api/v1/projects/${selectedId}/reviews`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ item_type, item_key, decision }),
+      });
+      await loadProject(selectedId);
+    }, `Recorded: ${decision.replace(/_/g, " ")}`);
+  };
+
+  const deleteReview = (reviewId: string) => {
+    if (!selectedId) return;
+    void run(async () => {
+      await api(`/api/v1/projects/${selectedId}/reviews/${reviewId}`, { method: "DELETE" });
+      await loadProject(selectedId);
+    }, "Review removed");
+  };
+
+  const runLiteratureCheck = () => {
+    if (!selectedId) return;
+    void run(async () => {
+      const res = await api<LiteratureCheckResponse>(
+        `/api/v1/projects/${selectedId}/literature-check`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            query: literatureQuery.trim() || null,
+            async_mode: literatureAsync,
+          }),
+        }
+      );
+      if (literatureAsync && res.id) {
+        setJobInfo(`Queued job ${res.id} (${res.status || "queued"})`);
+        await loadJobs();
+      }
+      await loadProject(selectedId);
+    }, "Literature check complete");
+  };
+
+  const uploadResults = () => {
+    if (!selectedId) return;
+    void run(async () => {
+      if (resultsFile) {
+        const fd = new FormData();
+        fd.append("file", resultsFile);
+        await api(`/api/v1/projects/${selectedId}/results/upload`, { method: "POST", body: fd });
+        setResultsFile(null);
+      } else if (resultsJson.trim()) {
+        await api(`/api/v1/projects/${selectedId}/results`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ source: "pasted JSON", results: JSON.parse(resultsJson) }),
+        });
+        setResultsJson("");
+      } else {
+        throw new Error("Choose a CSV/JSON file or paste a JSON array of result rows");
+      }
+      await loadProject(selectedId);
+    }, "Results recorded");
+  };
+
+  const deleteResult = (resultId: string) => {
+    if (!selectedId) return;
+    void run(async () => {
+      await api(`/api/v1/projects/${selectedId}/results/${resultId}`, { method: "DELETE" });
+      await loadProject(selectedId);
+    }, "Result removed");
+  };
+
+  const createShare = () => {
+    if (!selectedId) return;
+    void run(async () => {
+      const res = await api<{ url: string; json_url?: string }>(
+        `/api/v1/projects/${selectedId}/share`,
+        { method: "POST" }
+      );
+      const origin = API || window.location.origin;
+      setShareUrl(`${origin}${res.url}`);
+      setShareJsonUrl(res.json_url ? `${origin}${res.json_url}` : "");
+    }, "Share link ready");
+  };
+
+  const deleteShare = () => {
+    if (!selectedId) return;
+    void run(async () => {
+      await api(`/api/v1/projects/${selectedId}/share`, { method: "DELETE" });
+      setShareUrl("");
+      setShareJsonUrl("");
+      await loadProject(selectedId);
+    }, "Share link revoked");
+  };
+
+  const invokeAgent = () => {
+    void run(async () => {
+      const res = await api<Record<string, unknown>>("/api/v1/agent/invoke", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          task: agentTask,
+          project_id: selectedId || null,
+          use_llm: useLlm,
+        }),
+      });
+      setAgentOutput(JSON.stringify(res, null, 2));
+    }, `Completed '${agentTask}'`);
+  };
+
+  const refreshJobs = () => {
+    void run(async () => {
+      await loadJobs();
+    }, "Jobs refreshed");
+  };
+
+  const deleteJob = (jobId: string) => {
+    void run(async () => {
+      await api(`/api/v1/jobs/${jobId}`, { method: "DELETE" });
+      await loadJobs();
+    }, "Job removed");
+  };
+
+  const isAuthError = error.includes("(401)") || error.toLowerCase().includes("api key");
 
   return (
-    <main className="atlas-app min-h-screen bg-[#070b14] text-slate-100">
-      <nav className="atlas-nav flex h-[72px] items-center justify-between gap-3 border-b border-white/8 px-5 lg:px-10">
-        <div className="flex items-center gap-3">
-          <div className="grid h-10 w-10 place-items-center rounded-xl bg-gradient-to-br from-cyan-300 to-blue-500 text-sm font-black text-slate-950 shadow-lg shadow-cyan-950/40">A</div>
-          <div>
-            <div className="font-semibold tracking-[0.18em]">ATLAS</div>
-            <div className="text-[9px] uppercase tracking-[0.2em] text-slate-400">Research intelligence workspace</div>
-          </div>
-        </div>
-        <div className="flex items-center gap-3">
-          <input value={apiKey} onChange={e => { setApiKey(e.target.value); API_KEY = e.target.value; window.localStorage.setItem("atlas_api_key", e.target.value); }} placeholder="API key (optional)" className="hidden w-40 rounded-lg border border-white/10 bg-[#090e1a] px-2 py-1.5 text-xs outline-none focus:border-cyan-400/50 md:block" />
-          <button onClick={loadDemo} disabled={busy} className="rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200 disabled:opacity-50">Load demo</button>
-          <div className="flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-slate-300"><span className={`h-1.5 w-1.5 rounded-full ${status === "Error" ? "bg-rose-400" : status === "Working..." ? "animate-pulse bg-amber-300" : "bg-emerald-400"}`} />{status}</div>
-        </div>
-      </nav>
+    <div className="min-h-screen bg-[var(--atlas-canvas)] text-[var(--atlas-ink)]">
+      {/* Mobile sidebar backdrop */}
+      {sidebarOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-black/40 lg:hidden"
+          onClick={() => setSidebarOpen(false)}
+          aria-hidden="true"
+        />
+      )}
 
-      <div className="mx-auto max-w-[1600px] px-4 py-7 sm:px-6 lg:px-9">
-        <header className="atlas-hero mb-6 flex flex-col gap-5 rounded-2xl border border-white/[0.07] bg-gradient-to-br from-[#101a2d] via-[#0c1424] to-[#0b1120] p-6 shadow-2xl shadow-black/10 lg:flex-row lg:items-end lg:justify-between lg:p-8">
-          <div>
-            <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.2em] text-cyan-300">Research review · v{caps?.version ?? "0.6.0"}</div>
-            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">From repository to research direction</h1>
-            <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-400">Review what is implemented, compare it with research papers, identify evidence-backed gaps, and shape a credible path toward publication.</p>
-            <div className="mt-5 grid max-w-3xl gap-2 sm:grid-cols-3">
-              {["Connect a GitHub repository", "Compare papers and evidence", "Plan experiments and a paper"].map((step, index) => <div key={step} className="flex items-center gap-2 rounded-lg border border-white/[0.06] bg-black/10 px-3 py-2 text-[11px] text-slate-300"><span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-cyan-400/10 text-[10px] font-bold text-cyan-200">{index + 1}</span>{step}</div>)}
-            </div>
-            {caps && <div className="mt-3 flex flex-wrap gap-2 text-[10px]">
-              <span className="rounded border border-cyan-400/20 bg-cyan-400/10 px-2 py-0.5 text-cyan-200">Storage: {caps.storage}</span>
-              <span className={`rounded border px-2 py-0.5 ${caps.llm.enabled ? "border-emerald-400/20 bg-emerald-400/10 text-emerald-200" : "border-white/10 bg-white/5 text-slate-400"}`}>LLM: {caps.llm.enabled ? caps.llm.model : "heuristic fallback"}</span>
-              <span className={`rounded border px-2 py-0.5 ${caps.ocr.available ? "border-emerald-400/20 bg-emerald-400/10 text-emerald-200" : "border-white/10 bg-white/5 text-slate-400"}`}>OCR: {caps.ocr.available ? "available" : "not installed"}</span>
-              <span className="rounded border border-white/10 bg-white/5 px-2 py-0.5 text-slate-400">Exports: {caps.exports.join(", ")}</span>
-            </div>}
+      {/* Fixed Sidebar */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 flex w-[264px] flex-col border-r border-[var(--atlas-border)] bg-[var(--atlas-surface)] transition-transform duration-200 lg:translate-x-0 ${
+          sidebarOpen ? "translate-x-0" : "-translate-x-full"
+        }`}
+      >
+        {/* Brand */}
+        <div className="flex h-14 items-center justify-between border-b border-[var(--atlas-border)] px-5">
+          <span className="font-display text-lg font-semibold tracking-tight text-[var(--atlas-ink)] whitespace-nowrap">
+            ATLAS
+          </span>
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(false)}
+            aria-label="Close navigation"
+            className="atlas-btn-ghost h-8 w-8 p-0 lg:hidden"
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round">
+              <path d="M4 4l8 8M12 4l-8 8" />
+            </svg>
+          </button>
+        </div>
+
+        {/* Create Action */}
+        <div className="p-4">
+          <button
+            type="button"
+            onClick={() => {
+              setSidebarOpen(false);
+              setNewProjectOpen(true);
+            }}
+            disabled={busy}
+            className="atlas-btn-primary w-full"
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+              <path d="M8 3v10M3 8h10" />
+            </svg>
+            New project
+          </button>
+        </div>
+
+        {/* Scrollable Navigation + Projects */}
+        <div className="flex-1 overflow-y-auto px-3 pb-4">
+          <div className="px-2 pb-1.5 text-[11px] font-medium text-[var(--atlas-ink-muted)]">
+            Workspace views
           </div>
-          <button onClick={runDemo} disabled={busy} className="shrink-0 rounded-lg border border-cyan-300/20 bg-cyan-300/10 px-4 py-3 text-sm font-semibold text-cyan-100 transition hover:bg-cyan-300/15 disabled:opacity-50">Explore the Cora demo</button>
+          <nav aria-label="Workspace sections" className="space-y-0.5">
+            {TABS.map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => {
+                  setTab(t);
+                  setSidebarOpen(false);
+                  if (t === "Agent API") void loadJobs();
+                }}
+                className={`flex w-full items-center justify-between rounded-md px-2.5 py-2 text-left text-[13px] font-medium whitespace-nowrap transition ${
+                  tab === t
+                    ? "bg-[var(--atlas-accent-soft)] text-[var(--atlas-accent)]"
+                    : "text-[var(--atlas-ink-secondary)] hover:bg-[var(--atlas-surface-subtle)] hover:text-[var(--atlas-ink)]"
+                }`}
+              >
+                <span>{t}</span>
+              </button>
+            ))}
+          </nav>
+
+          <div className="mt-6 flex items-center justify-between px-2 pb-1.5">
+            <span className="text-[11px] font-medium text-[var(--atlas-ink-muted)]">Projects</span>
+            <span className="font-mono-data text-[11px] text-[var(--atlas-ink-muted)]">
+              {projects.length}
+            </span>
+          </div>
+
+          <div className="space-y-0.5">
+            {projects.length === 0 && (
+              <p className="px-2 py-2 text-xs leading-relaxed text-[var(--atlas-ink-muted)]">
+                No workspaces yet. Load the demo to explore immediately.
+              </p>
+            )}
+            {projects.map((p) => (
+              <div
+                key={p.id}
+                className={`group flex items-center gap-1 rounded-md px-1.5 py-1 transition ${
+                  selectedId === p.id
+                    ? "bg-[var(--atlas-surface-subtle)] text-[var(--atlas-ink)]"
+                    : "text-[var(--atlas-ink-secondary)] hover:bg-[var(--atlas-surface-subtle)]/70"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => selectProject(p.id)}
+                  className="min-w-0 flex-1 rounded px-1.5 py-1 text-left"
+                >
+                  <div className="truncate text-[13px] font-medium">{p.name}</div>
+                  <div className="truncate text-[11px] text-[var(--atlas-ink-muted)]">{p.domain}</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => deleteProject(p)}
+                  disabled={busy}
+                  aria-label={`Delete project ${p.name}`}
+                  title="Delete project"
+                  className="rounded p-1.5 text-[var(--atlas-ink-muted)] opacity-0 transition hover:text-[var(--atlas-danger)] focus:opacity-100 group-hover:opacity-100"
+                >
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M2.5 4h11M6 4V2.5h4V4M4 4l.8 9.5h6.4L12 4" />
+                  </svg>
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Footer Controls */}
+        <div className="border-t border-[var(--atlas-border)] px-3 py-2.5">
+          <div className="flex items-center justify-between gap-1">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="atlas-btn-ghost flex-1 justify-start text-xs"
+            >
+              {darkMode ? (
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+                  <circle cx="8" cy="8" r="3" />
+                  <path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" />
+                </svg>
+              ) : (
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M13.5 9.8A5.8 5.8 0 0 1 6.2 2.5a5.8 5.8 0 1 0 7.3 7.3Z" />
+                </svg>
+              )}
+              {darkMode ? "Light mode" : "Dark mode"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setApiKeyOpen(true)}
+              aria-label="Access key settings"
+              title={apiKey ? "Access key configured" : "Configure access key"}
+              className="atlas-btn-ghost h-8 w-8 p-0"
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="5.5" cy="8" r="2.75" />
+                <path d="M8.25 8H14M12 8v2.2M14 8v1.8" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Shell */}
+      <div className="lg:pl-[264px]">
+        {/* Top Bar (3-zone, single-row, calm) */}
+        <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-4 border-b border-[var(--atlas-border)] bg-[var(--atlas-canvas)]/90 px-4 backdrop-blur-md sm:px-8">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              aria-label="Open navigation"
+              className="atlas-btn-ghost h-8 w-8 p-0 lg:hidden"
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round">
+                <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
+              </svg>
+            </button>
+            <div className="flex min-w-0 items-center gap-2 text-xs text-[var(--atlas-ink-muted)]">
+              <span className="shrink-0">Projects</span>
+              <span aria-hidden="true">/</span>
+              <span className="truncate font-medium text-[var(--atlas-ink)]">
+                {project ? project.name : "Welcome"}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {project ? (
+              <>
+                <button type="button" onClick={analyze} disabled={busy} className="atlas-btn-secondary hidden sm:inline-flex">
+                  Run analysis
+                </button>
+                <button type="button" onClick={makeDraft} disabled={busy} className="atlas-btn-primary">
+                  Generate draft
+                </button>
+              </>
+            ) : (
+              <button type="button" onClick={loadDemo} disabled={busy} className="atlas-btn-secondary">
+                Load demo
+              </button>
+            )}
+          </div>
         </header>
 
-        <div className="atlas-tabs mb-5 flex gap-1 overflow-x-auto rounded-xl border border-white/[0.07] bg-[#0b111e] p-1.5">
-          {TABS.map((t) => (
-            <button key={t} onClick={() => setTab(t)} className={`shrink-0 rounded-lg px-3.5 py-2.5 text-xs font-semibold transition ${tab === t ? "bg-[#17243a] text-cyan-200 shadow-sm ring-1 ring-inset ring-cyan-300/15" : "text-slate-400 hover:bg-white/[0.04] hover:text-slate-100"}`}>{t}</button>
-          ))}
-        </div>
-
-        {error && <div className="mb-4 rounded-lg border border-rose-400/30 bg-rose-400/10 px-4 py-3 text-sm text-rose-200 whitespace-pre-wrap">{error}</div>}
-        {jobInfo && <div className="mb-4 rounded-lg border border-cyan-400/20 bg-cyan-400/5 px-4 py-2 text-xs text-cyan-200">{jobInfo}</div>}
-
-        <div className="grid items-start gap-5 xl:grid-cols-[320px_minmax(0,1fr)]">
-          <aside className="space-y-4">
-            <div className="atlas-card rounded-xl border border-white/[0.07] bg-[#0b111e] p-5">
-              <div className="mb-1 text-sm font-semibold">Start a research project</div>
-              <p className="mb-4 text-xs leading-5 text-slate-500">Set your research context, then connect a public repository.</p>
-              <div className="space-y-2">
-                <input value={name} onChange={e=>setName(e.target.value)} placeholder="Project name" className="w-full rounded-lg border border-white/10 bg-[#090e1a] px-3 py-2 text-sm outline-none focus:border-cyan-400/50" />
-                <input value={domain} onChange={e=>setDomain(e.target.value)} placeholder="Domain (AI/ML)" className="w-full rounded-lg border border-white/10 bg-[#090e1a] px-3 py-2 text-sm outline-none focus:border-cyan-400/50" />
-                <input value={venue} onChange={e=>setVenue(e.target.value)} placeholder="Target venue (optional)" className="w-full rounded-lg border border-white/10 bg-[#090e1a] px-3 py-2 text-sm outline-none focus:border-cyan-400/50" />
-                <textarea value={question} onChange={e=>setQuestion(e.target.value)} placeholder="Research question (optional)" className="h-20 w-full resize-none rounded-lg border border-white/10 bg-[#090e1a] px-3 py-2 text-sm outline-none focus:border-cyan-400/50" />
-                <button onClick={createProject} disabled={busy} className="w-full rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-4 py-2.5 text-sm font-semibold text-cyan-300 disabled:opacity-50">Create workspace</button>
-                <div className="border-t border-white/8 pt-3">
-                  <label className="mb-2 block text-xs font-medium text-slate-300">Public GitHub repository</label>
-                  <input value={repoUrl} onChange={e=>setRepoUrl(e.target.value)} placeholder="https://github.com/owner/repo" className="w-full rounded-lg border border-white/10 bg-[#090e1a] px-3 py-2 text-sm outline-none focus:border-cyan-400/50" />
-                  <button onClick={createAndAnalyzeRepo} disabled={busy || !repoUrl.trim()} className="mt-2 w-full rounded-lg bg-cyan-300 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-cyan-200 disabled:opacity-50">Create and analyze repository</button>
-                  <p className="mt-2 text-[11px] leading-relaxed text-slate-500">Public repositories only. Add a paper after analysis for a direct implementation comparison.</p>
-                </div>
-              </div>
+        <main className="mx-auto max-w-[1160px] px-4 py-8 sm:px-8 lg:py-10">
+          {/* Status / Error Feedback */}
+          {error && (
+            <div
+              role="alert"
+              className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--atlas-danger)]/30 bg-[var(--atlas-danger-soft)] px-4 py-3 text-xs text-[var(--atlas-danger)]"
+            >
+              <span className="min-w-0 break-words whitespace-pre-wrap">{error}</span>
+              {isAuthError && (
+                <button
+                  type="button"
+                  onClick={() => setApiKeyOpen(true)}
+                  className="atlas-btn-secondary border-[var(--atlas-danger)]/40 py-1 text-xs text-[var(--atlas-danger)]"
+                >
+                  Enter access key
+                </button>
+              )}
             </div>
-            <div className="atlas-card rounded-xl border border-white/[0.07] bg-[#0b111e] p-5">
-              <div className="mb-3 flex items-center justify-between"><div className="text-sm font-semibold">Your projects</div><span className="rounded-md bg-white/[0.05] px-2 py-1 text-[10px] text-slate-400">{projects.length}</span></div>
-              <div className="space-y-2">
-                {projects.length === 0 && <div className="text-xs text-slate-500">No projects yet. Click "Load demo" for an instant walkthrough.</div>}
-                {projects.map(p => (
-                  <div key={p.id} className={`flex items-stretch gap-2 rounded-lg border px-2 py-2 ${selectedId===p.id?"border-cyan-400/30 bg-cyan-400/10":"border-white/8 bg-white/[0.02] hover:bg-white/[0.04]"}`}>
-                    <button onClick={()=>setSelectedId(p.id)} className="min-w-0 flex-1 rounded-md px-1 py-1 text-left">
-                      <div className="truncate text-sm font-medium text-slate-100">{p.name}</div>
-                      <div className="mt-1 text-[11px] text-slate-500">{p.domain} · {new Date(p.created_at).toLocaleString()}</div>
-                    </button>
-                    <button onClick={() => deleteProject(p)} disabled={busy} aria-label={`Delete project ${p.name}`} title="Delete project and its history" className="self-center rounded-md border border-rose-400/20 bg-rose-400/5 px-2.5 py-2 text-xs text-rose-200 hover:bg-rose-400/10 disabled:opacity-50">Delete</button>
+          )}
+
+          {jobInfo && (
+            <div className="mb-6 flex items-center justify-between gap-3 rounded-lg border border-[var(--atlas-border)] bg-[var(--atlas-surface)] px-4 py-2.5 text-xs text-[var(--atlas-ink-secondary)]">
+              <span className="font-mono-data">{jobInfo}</span>
+              <button type="button" onClick={() => setJobInfo("")} className="text-[var(--atlas-ink-muted)] hover:text-[var(--atlas-ink)]">
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {/* Dedicated Full-Page Knowledge Chat (accessible with or without a project) */}
+          {tab === "Knowledge Chat" ? (
+            <KnowledgeChatbot
+              mode="page"
+              activeProject={project}
+              apiKey={apiKey}
+              onOpenApiKey={() => setApiKeyOpen(true)}
+            />
+          ) : !project ? (
+            <div className="space-y-12 py-4">
+              <section className="max-w-2xl">
+                <p className="text-xs font-medium text-[var(--atlas-accent)]">
+                  Research intelligence workspace
+                </p>
+                <h1 className="font-display mt-3 text-4xl font-semibold tracking-tight text-[var(--atlas-ink)] [text-wrap:balance] sm:text-5xl sm:leading-[1.1]">
+                  From code repository to defensible paper draft
+                </h1>
+                <p className="mt-4 max-w-xl text-base leading-7 text-[var(--atlas-ink-secondary)]">
+                  Compare research papers against your implementation, surface evidence-backed gaps, check open literature overlap, and export a publication package without fabricated results.
+                </p>
+
+                <div className="mt-7 flex flex-wrap items-center gap-3">
+                  <button type="button" onClick={() => setNewProjectOpen(true)} disabled={busy} className="atlas-btn-primary px-5 py-2.5 text-sm">
+                    Create workspace
+                  </button>
+                  <button type="button" onClick={() => setTab("Knowledge Chat")} className="atlas-btn-secondary px-5 py-2.5 text-sm">
+                    Open knowledge chat
+                  </button>
+                  <button type="button" onClick={loadDemo} disabled={busy} className="atlas-btn-ghost px-3 py-2.5 text-sm">
+                    Load demo project
+                  </button>
+                  <button type="button" onClick={runDemo} disabled={busy} className="atlas-btn-ghost px-3 py-2.5 text-sm">
+                    Inspect Cora demo
+                  </button>
+                </div>
+              </section>
+
+              <section className="atlas-surface rounded-xl p-6 sm:p-7">
+                <label htmlFor="quick-repo-input" className="block text-sm font-semibold text-[var(--atlas-ink)]">
+                  Start directly from a public GitHub repository
+                </label>
+                <p className="mt-1 text-xs text-[var(--atlas-ink-muted)]">
+                  ATLAS reads repository structure and code statically, infers a research query, and checks OpenAlex, arXiv, Crossref, and recent news.
+                </p>
+                <div className="mt-4 flex flex-col gap-2.5 sm:flex-row">
+                  <input
+                    id="quick-repo-input"
+                    value={quickRepoUrl}
+                    onChange={(e) => setQuickRepoUrl(e.target.value)}
+                    placeholder="https://github.com/owner/repo"
+                    className="atlas-input font-mono-data flex-1 text-xs"
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") quickAnalyzeRepo();
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={quickAnalyzeRepo}
+                    disabled={busy || !quickRepoUrl.trim()}
+                    className="atlas-btn-primary px-5"
+                  >
+                    Analyze repository
+                  </button>
+                </div>
+              </section>
+
+              <section className="grid gap-8 border-t border-[var(--atlas-border)] pt-8 md:grid-cols-3">
+                {[
+                  [
+                    "01.",
+                    "Ground in primary sources",
+                    "Upload PDFs, import arXiv or DOI references, and inspect a public GitHub repository or ZIP archive.",
+                  ],
+                  [
+                    "02.",
+                    "Audit alignment and novelty",
+                    "Map claims to code locators, prioritize missing experiments, and check lexical overlap against open literature.",
+                  ],
+                  [
+                    "03.",
+                    "Export an honest draft",
+                    "Record review decisions, attach measured CSV/JSON results, and export Markdown, LaTeX, BibTeX, DOCX, or ZIP.",
+                  ],
+                ].map(([num, title, desc]) => (
+                  <div key={num}>
+                    <span className="font-mono-data text-xs text-[var(--atlas-ink-muted)]">{num}</span>
+                    <h2 className="font-display mt-2 text-lg font-semibold text-[var(--atlas-ink)]">{title}</h2>
+                    <p className="mt-2 text-sm leading-relaxed text-[var(--atlas-ink-secondary)]">{desc}</p>
                   </div>
                 ))}
-              </div>
+              </section>
             </div>
-          </aside>
-
-          <section className="space-y-5">
-            {!project ? (
-              <div className="rounded-xl border border-white/8 bg-white/[0.02] p-10 text-center text-slate-400">Create a project (or load the demo) to start.</div>
-            ) : (
-              <>
-                <div className="rounded-xl border border-white/8 bg-white/[0.02] p-5">
-                  <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-                    <div>
-                      <div className="text-xs uppercase tracking-[0.2em] text-slate-500">Selected project</div>
-                      <h2 className="mt-1 text-2xl font-semibold">{project.name}</h2>
-                      <div className="mt-1 text-xs text-slate-400">Domain: {project.domain} {project.target_venue ? `· Venue: ${project.target_venue}` : ""} {analysis?.analysis_engine ? `· Engine: ${analysis.analysis_engine}` : ""}</div>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <label className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#090e1a] px-3 py-2 text-xs text-slate-300"><input type="checkbox" checked={useLlm} onChange={e=>setUseLlm(e.target.checked)} /> LLM assist</label>
-                      <button onClick={analyze} disabled={busy} className="rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-4 py-2.5 text-sm font-semibold text-cyan-300 disabled:opacity-50">Run analysis</button>
-                      <button onClick={analyzeAsync} disabled={busy} className="rounded-lg border border-white/10 bg-white/5 px-3 py-2.5 text-xs font-semibold text-slate-200 disabled:opacity-50">Queue job</button>
-                      <button onClick={makeDraft} disabled={busy} className="rounded-lg bg-cyan-400 px-4 py-2.5 text-sm font-semibold text-slate-950 disabled:opacity-50">Generate paper draft</button>
-                    </div>
+          ) : (
+            <div className="space-y-8">
+              {/* Project Header Masthead */}
+              <header className="border-b border-[var(--atlas-border)] pb-7">
+                <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+                  <div className="min-w-0">
+                    <p className="text-xs text-[var(--atlas-ink-muted)]">
+                      {project.domain}
+                      {project.target_venue ? ` · ${project.target_venue}` : ""}
+                      {analysis?.analysis_engine ? ` · ${analysis.analysis_engine} engine` : ""}
+                      {status !== "Ready" ? ` · ${status}` : ""}
+                    </p>
+                    <h1 className="font-display mt-1.5 text-3xl font-semibold tracking-tight text-[var(--atlas-ink)] [text-wrap:balance]">
+                      {project.name}
+                    </h1>
+                    {project.research_question && (
+                      <p className="mt-2 max-w-3xl text-sm leading-relaxed text-[var(--atlas-ink-secondary)]">
+                        {project.research_question}
+                      </p>
+                    )}
                   </div>
-                  <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
-                    {stats.map(([label, value]) => (
-                      <div key={String(label)} className="rounded-lg border border-white/8 bg-[#090e1a] p-4">
-                        <div className="text-xs text-slate-500">{label}</div>
-                        <div className="mt-2 text-2xl font-semibold">{value}</div>
-                      </div>
-                    ))}
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditProjectOpen(true)}
+                      disabled={busy}
+                      className="atlas-btn-ghost text-xs"
+                    >
+                      Edit details
+                    </button>
+                    <button type="button" onClick={analyze} disabled={busy} className="atlas-btn-secondary sm:hidden">
+                      Run analysis
+                    </button>
+                    <button type="button" onClick={analyzeAsync} disabled={busy} className="atlas-btn-ghost text-xs">
+                      Queue async job
+                    </button>
                   </div>
-                  {readiness && (
-                    <div className="mt-4 rounded-lg border border-white/8 bg-[#090e1a] p-4">
-                      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-                        <div>
-                          <div className="text-sm font-semibold">Publication readiness: {readiness.label} ({readiness.score}/100)</div>
-                          <div className="mt-1 text-xs text-slate-400">Alignment {readiness.breakdown.paper_alignment}% · Repo maturity {readiness.breakdown.repo_maturity}% · Evidence density {readiness.breakdown.evidence_density}%</div>
-                        </div>
-                        <div className="h-2 w-52 overflow-hidden rounded-full bg-white/10"><div className="h-full bg-cyan-400" style={{width:`${readiness.score}%`}} /></div>
-                      </div>
-                      {summary && <div className="mt-3 flex flex-wrap gap-2 text-[11px]">
-                        <span className="rounded border border-emerald-400/20 bg-emerald-400/10 px-2 py-1 text-emerald-300">Implemented: {summary.implemented}</span>
-                        <span className="rounded border border-amber-400/20 bg-amber-400/10 px-2 py-1 text-amber-200">Partial: {summary.partial}</span>
-                        <span className="rounded border border-rose-400/20 bg-rose-400/10 px-2 py-1 text-rose-200">Missing: {summary.missing}</span>
-                        <span className="rounded border border-slate-400/20 bg-slate-400/10 px-2 py-1 text-slate-300">Unclear: {summary.unclear}</span>
-                        <span className="rounded border border-cyan-400/20 bg-cyan-400/10 px-2 py-1 text-cyan-200">Evidence items: {summary.evidence_count}</span>
-                      </div>}
-                      <div className="mt-2 text-[11px] text-slate-500">{readiness.note}</div>
-                    </div>
-                  )}
                 </div>
 
-                {tab === "Workspace" && (
-                  <>
-                    {analysis?.agent_trace && analysis.agent_trace.length > 0 && (
-                      <div className="rounded-xl border border-white/8 bg-white/[0.02] p-5">
-                        <div className="mb-3 text-sm font-semibold">Agent pipeline trace</div>
-                        <div className="grid gap-2 lg:grid-cols-3">
-                          {analysis.agent_trace.map((s, i) => (
-                            <div key={i} className="rounded-lg border border-white/7 bg-[#090e1a] p-3">
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="text-xs font-semibold text-slate-100">{s.agent}</div>
-                                <span className={`rounded-full px-2 py-0.5 text-[10px] ${s.status==="done"?"bg-emerald-400/10 text-emerald-300":"bg-slate-400/10 text-slate-300"}`}>{s.status}</span>
-                              </div>
-                              <div className="mt-2 text-[11px] text-slate-400">{s.message}</div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {analysis?.project_review && (
-                      <div className="rounded-xl border border-cyan-400/15 bg-gradient-to-br from-cyan-400/[0.07] to-white/[0.02] p-5">
-                        <div className="mb-1 text-sm font-semibold">Repository research assessment</div>
-                        <p className="mb-4 text-xs text-slate-400">A first-pass review from repository evidence and current related work. Contribution ideas are hypotheses to test, not novelty claims.</p>
-                        {project.literature_check && <div className="mb-3 text-[11px] text-cyan-200/80">Checked {project.literature_check.works?.length ?? 0} related works and {project.literature_check.news?.length ?? 0} recent news items · open the Literature &amp; Results tab for links.</div>}
-                        <div className="grid gap-4 xl:grid-cols-2">
-                          {[
-                            ["Pros · evidence found", analysis.project_review.pros, "text-emerald-200"],
-                            ["Cons · risks to address", analysis.project_review.cons, "text-amber-200"],
-                            ["Possible innovations", analysis.project_review.possible_innovations, "text-cyan-200"],
-                            ["Publication guidance", analysis.project_review.publication_guidance, "text-slate-200"],
-                          ].map(([title, items, color]) => (
-                            <div key={title as string} className="rounded-lg border border-white/8 bg-[#090e1a]/80 p-4">
-                              <div className={`mb-2 text-xs font-semibold ${color as string}`}>{title as string}</div>
-                              <ul className="space-y-2 text-xs leading-relaxed text-slate-300">
-                                {(items as string[]).map((item, index) => <li key={index} className="flex gap-2"><span className="text-slate-600">•</span><span>{item}</span></li>)}
-                              </ul>
-                            </div>
-                          ))}
-                        </div>
-                        {analysis.project_review.evidence_note && <div className="mt-3 text-[11px] text-slate-500">{analysis.project_review.evidence_note}</div>}
-                      </div>
-                    )}
-
-                    <div className="grid gap-5 lg:grid-cols-2">
-                      <div className="rounded-xl border border-white/8 bg-white/[0.02] p-5">
-                        <div className="mb-3 flex items-center justify-between gap-2">
-                          <div className="text-sm font-semibold">1) Add research papers</div>
-                          <span className="rounded-full border border-cyan-400/20 bg-cyan-400/10 px-2 py-0.5 text-[10px] text-cyan-300">Multi-PDF + arXiv + OCR</span>
-                        </div>
-                        <div className="mb-3 flex flex-wrap gap-3 text-[11px] text-slate-300">
-                          <label className="flex items-center gap-1.5"><input type="checkbox" checked={useOcr} onChange={e=>setUseOcr(e.target.checked)} /> OCR scanned PDFs {caps?.ocr.available ? "" : "(not installed)"}</label>
-                          <label className="flex items-center gap-1.5"><input type="checkbox" checked={useLlm} onChange={e=>setUseLlm(e.target.checked)} /> LLM extraction</label>
-                        </div>
-                        <div
-                          onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
-                          onDragLeave={() => setDragOver(false)}
-                          onDrop={(e) => {
-                            e.preventDefault(); setDragOver(false);
-                            const picked = Array.from(e.dataTransfer.files || []).filter(f => f.name.toLowerCase().endsWith(".pdf"));
-                            if (picked.length) setPdfFiles((prev) => [...prev, ...picked]);
-                          }}
-                          className={`rounded-xl border-2 border-dashed p-4 text-center transition ${dragOver ? "border-cyan-400/60 bg-cyan-400/10" : "border-white/10 bg-[#090e1a]"}`}
-                        >
-                          <div className="text-xs font-semibold text-slate-200">Drop research paper PDFs here</div>
-                          <div className="mt-1 text-[11px] text-slate-500">Extracts text per page, detects sections/arXiv ID/DOI, adds page-level citations (max 25 MB/file)</div>
-                          <label className="mt-3 inline-flex cursor-pointer rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-3 py-2 text-xs font-semibold text-cyan-300">
-                            Choose PDF files
-                            <input type="file" accept="application/pdf,.pdf" multiple className="hidden" onChange={(e) => setPdfFiles(Array.from(e.target.files || []))} />
-                          </label>
-                          {pdfFiles.length > 0 && (
-                            <div className="mt-3 space-y-2 text-left">
-                              {pdfFiles.map((f, i) => (
-                                <div key={i} className="flex items-center justify-between gap-2 rounded border border-white/8 bg-white/[0.02] px-2 py-1 text-[11px] text-slate-300">
-                                  <span className="truncate">{f.name} ({(f.size / 1024).toFixed(0)} KB)</span>
-                                  <button onClick={() => setPdfFiles((prev) => prev.filter((_, j) => j !== i))} className="text-slate-500 hover:text-rose-300">x</button>
-                                </div>
-                              ))}
-                              <button onClick={uploadPdfs} disabled={busy} className="w-full rounded-lg bg-cyan-400 px-3 py-2 text-xs font-bold text-slate-950 disabled:opacity-50">Upload & analyze {pdfFiles.length} PDF(s)</button>
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="mt-3 space-y-2">
-                          <div className="text-[11px] uppercase tracking-wider text-slate-500">Or add by text / link</div>
-                          <input value={paperTitle} onChange={e=>setPaperTitle(e.target.value)} placeholder="Paper title (optional)" className="w-full rounded-lg border border-white/10 bg-[#090e1a] px-3 py-2 text-sm outline-none focus:border-cyan-400/50" />
-                          <input value={paperUrl} onChange={e=>setPaperUrl(e.target.value)} placeholder="Paper URL / arXiv / DOI (arXiv + Crossref metadata supported)" className="w-full rounded-lg border border-white/10 bg-[#090e1a] px-3 py-2 text-sm outline-none focus:border-cyan-400/50" />
-                          <textarea value={paperText} onChange={e=>setPaperText(e.target.value)} placeholder="Paste abstract / key claims / method (recommended for best analysis)" className="h-28 w-full resize-none rounded-lg border border-white/10 bg-[#090e1a] px-3 py-2 text-sm outline-none focus:border-cyan-400/50" />
-                          <input type="file" accept=".txt,.md" onChange={e=>setPaperFile(e.target.files?.[0] || null)} className="block w-full text-xs text-slate-400 file:mr-3 file:rounded file:border-0 file:bg-white/10 file:px-3 file:py-2 file:text-slate-200" />
-                          <button onClick={addPaper} disabled={busy} className="rounded-lg border border-white/10 bg-white/5 px-4 py-2 text-sm font-semibold text-slate-100 disabled:opacity-50">Add paper</button>
-                        </div>
-                        <div className="mt-4 space-y-2">
-                          {project.papers?.map(p => (
-                            <div key={p.id} className="rounded-lg border border-white/7 bg-[#090e1a] p-3">
-                              <div className="flex items-start justify-between gap-2">
-                                <div>
-                                  <div className="text-sm font-medium">{p.title}</div>
-                                  <div className="mt-1 text-[11px] text-slate-500">{p.url || p.doi || "uploaded/text input"}</div>
-                                </div>
-                                <button onClick={()=>deletePaper(p.id)} className="text-[11px] text-slate-500 hover:text-rose-300">Remove</button>
-                              </div>
-                              <div className="mt-2 text-[11px] text-slate-400">Methods: {(p.summary?.methods||[]).join(", ") || "-"} · Datasets: {(p.summary?.datasets||[]).join(", ") || "-"} · Metrics: {(p.summary?.metrics||[]).join(", ") || "-"}</div>
-                              {p.pdf && <div className="mt-1 text-[11px] text-cyan-300/80">PDF: {p.pdf.extracted_pages}/{p.pdf.total_pages} pages · {p.pdf.char_count ?? 0} chars · {p.summary?.sections?.length ?? 0} sections · {p.pdf.engine}{p.pdf.ocr_used ? " (OCR)" : ""}</div>}
-                              {(p.summary?.reported_results?.length ?? 0) > 0 && <div className="mt-1 text-[11px] text-slate-400">Reported results: {p.summary?.reported_results?.slice(0,4).map(r => `${r.metric} ${r.value}`).join(" · ")}</div>}
-                              {p.analysis_note && <div className="mt-1 text-[11px] text-amber-300/80">{p.analysis_note}</div>}
-                            </div>
-                          ))}
-                          {(!project.papers || project.papers.length===0) && <div className="text-xs text-slate-500">No papers added yet.</div>}
-                        </div>
-                      </div>
-
-                      <div className="rounded-xl border border-white/8 bg-white/[0.02] p-5">
-                        <div className="mb-3 text-sm font-semibold">2) Connect your project (GitHub or ZIP)</div>
-                        <div className="flex gap-2">
-                          <input value={repoUrl} onChange={e=>setRepoUrl(e.target.value)} placeholder="https://github.com/owner/repo" className="w-full rounded-lg border border-white/10 bg-[#090e1a] px-3 py-2 text-sm outline-none focus:border-cyan-400/50" />
-                          <button onClick={connectRepo} disabled={busy} className="rounded-lg border border-white/10 bg-white/5 px-4 py-2 text-sm font-semibold disabled:opacity-50">Analyze repo + research</button>
-                        </div>
-                        <div className="mt-3 flex flex-wrap items-center gap-2">
-                          <input type="file" accept=".zip,application/zip" onChange={e=>setZipFile(e.target.files?.[0] || null)} className="block text-xs text-slate-400 file:mr-3 file:rounded file:border-0 file:bg-white/10 file:px-3 file:py-2 file:text-slate-200" />
-                          {zipFile && <button onClick={uploadZip} disabled={busy} className="rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-3 py-2 text-xs font-semibold text-cyan-300 disabled:opacity-50">Analyze ZIP + research</button>}
-                        </div>
-                        <div className="mt-2 text-[11px] text-slate-500">A repository is enough to start. ATLAS runs static analysis, then searches current related work and recent news automatically; it does not execute repository code.</div>
-                        {project.repo_analysis ? (
-                          <div className="mt-4 rounded-lg border border-white/7 bg-[#090e1a] p-4">
-                            <div className="text-sm font-medium break-all">{project.repo_analysis.repo_url}</div>
-                            <div className="mt-1 text-[11px] text-slate-500">Commit: {project.repo_analysis.commit_hash || "-"} · Files: {project.repo_analysis.file_count}</div>
-                            {project.repo_analysis.research_summary && <div className="mt-2 rounded border border-cyan-400/10 bg-cyan-400/[0.04] p-2 text-[11px] leading-relaxed text-slate-300"><span className="text-cyan-200">Repository summary:</span> {project.repo_analysis.research_summary}</div>}
-                            <div className="mt-2 text-[11px] text-slate-400">Languages: {project.repo_analysis.languages.slice(0,8).join(", ") || "-"}</div>
-                            <div className="mt-2 text-[11px] text-slate-400">Detected models: {(project.repo_analysis.detected?.models||[]).join(", ") || "-"} · datasets: {(project.repo_analysis.detected?.datasets||[]).join(", ") || "-"} · metrics: {(project.repo_analysis.detected?.metrics||[]).join(", ") || "-"}</div>
-                            <div className="mt-3 grid grid-cols-2 gap-2 text-[11px]">
-                              {Object.entries(project.repo_analysis.signals || {}).map(([k,v]) => (
-                                <div key={k} className={`rounded border px-2 py-1 ${v?"border-emerald-400/20 bg-emerald-400/5 text-emerald-300":"border-white/8 bg-white/[0.02] text-slate-400"}`}>{k}: {v?"yes":"no"}</div>
-                              ))}
-                            </div>
-                            {project.repo_analysis.analysis_note && <div className="mt-2 text-[11px] text-amber-300/80">{project.repo_analysis.analysis_note}</div>}
-                          </div>
-                        ) : <div className="mt-4 text-xs text-slate-500">No repo connected yet.</div>}
-                      </div>
+                {/* Flat 4-metric KPI strip with hairline dividers */}
+                <dl className="mt-7 grid grid-cols-2 gap-y-5 border-t border-[var(--atlas-border)] pt-5 sm:grid-cols-4 sm:divide-x sm:divide-[var(--atlas-border)]">
+                  {stats.map(([label, value], i) => (
+                    <div key={String(label)} className={i > 0 ? "sm:pl-6" : ""}>
+                      <dt className="text-xs text-[var(--atlas-ink-muted)]">{label}</dt>
+                      <dd className="font-mono-data mt-1 text-2xl font-semibold text-[var(--atlas-ink)]">
+                        {value}
+                      </dd>
                     </div>
+                  ))}
+                </dl>
 
-                    {analysis && (
-                      <>
-                        <div className="rounded-xl border border-white/8 bg-white/[0.02] p-5">
-                          <div className="mb-3">
-                            <div className="text-sm font-semibold">3) Paper vs Project comparison (evidence-backed)</div>
-                            <div className="mt-1 text-xs text-slate-500">Each row shows whether the paper requirement appears in the repo. "Missing/Unclear" means not enough evidence was found.</div>
-                          </div>
-                          <div className="overflow-auto">
-                            <table className="w-full min-w-[980px] text-left text-xs">
-                              <thead className="text-slate-400">
-                                <tr className="border-b border-white/8"><th className="py-2 pr-3">Paper</th><th className="py-2 pr-3">Category</th><th className="py-2 pr-3">Item</th><th className="py-2 pr-3">Status</th><th className="py-2 pr-3">Evidence (paper)</th><th className="py-2">Evidence (code)</th></tr>
-                              </thead>
-                              <tbody>
-                                {analysis.alignment.map((row, i) => (
-                                  <tr key={i} className="border-b border-white/5 align-top">
-                                    <td className="py-2 pr-3 text-slate-300">{row.paper}</td>
-                                    <td className="py-2 pr-3 text-slate-400">{row.category}</td>
-                                    <td className="py-2 pr-3 font-medium text-slate-100">{row.item}</td>
-                                    <td className="py-2 pr-3"><span className={`inline-flex rounded-full border px-2 py-0.5 ${badge(row.status)}`}>{row.status}</span></td>
-                                    <td className="py-2 pr-3 text-slate-400">{row.paper_evidence?.snippet ? <span><span className="text-slate-500">{row.paper_evidence.locator}:</span> {row.paper_evidence.snippet.slice(0,140)}</span> : "-"}</td>
-                                    <td className="py-2 text-slate-400">{row.code_evidence?.locator ? <span><span className="text-cyan-300/80">{row.code_evidence.locator}</span> — {row.code_evidence.snippet?.slice(0,120)}</span> : "-"}</td>
-                                  </tr>
-                                ))}
-                                {analysis.alignment.length===0 && <tr><td className="py-4 text-slate-500" colSpan={6}>No alignment rows yet. Add paper content and/or connect a repo.</td></tr>}
-                              </tbody>
-                            </table>
-                          </div>
-                        </div>
-
-                        <div className="grid gap-5 lg:grid-cols-2">
-                          <div className="rounded-xl border border-white/8 bg-white/[0.02] p-5">
-                            <div className="mb-3 text-sm font-semibold">4) What's missing (gaps) + review</div>
-                            <div className="space-y-3">
-                              {analysis.gaps.map((g, i) => (
-                                <div key={i} className="rounded-lg border border-white/7 bg-[#090e1a] p-3">
-                                  <div className="flex items-center gap-2"><span className={`rounded px-1.5 py-0.5 text-[10px] ${prioBadge(g.priority)}`}>{g.priority}</span><div className="text-sm font-medium">{g.title}</div></div>
-                                  <div className="mt-1 text-xs text-slate-400">{g.why_it_matters}</div>
-                                  <div className="mt-2 text-xs text-cyan-200/90">Action: {g.suggested_action}</div>
-                                  {reviewButtons("gap", g.title)}
-                                </div>
-                              ))}
-                              {analysis.gaps.length===0 && <div className="text-xs text-slate-500">No major gaps detected by heuristics.</div>}
-                            </div>
-                          </div>
-                          <div className="rounded-xl border border-white/8 bg-white/[0.02] p-5">
-                            <div className="mb-3 text-sm font-semibold">5) Potential novelty / what’s new</div>
-                            <div className="mb-3 text-[11px] text-amber-200/80">Potential novelty relative to provided papers only. Validate with broader literature + experiments.</div>
-                            <div className="space-y-3">
-                              {analysis.novelty_candidates.map((n, i) => (
-                                <div key={i} className="rounded-lg border border-white/7 bg-[#090e1a] p-3">
-                                  <div className="flex items-center justify-between gap-2"><div className="text-sm font-medium">{n.title}</div><span className="rounded-full border border-violet-400/25 bg-violet-400/10 px-2 py-0.5 text-[10px] text-violet-200">{n.type}</span></div>
-                                  <div className="mt-1 text-xs text-slate-400">{n.description}</div>
-                                  <div className="mt-2 text-[11px] text-slate-500">Validation: {n.validation_needed}</div>
-                                  {n.external_literature_checked && <div className={`mt-1 text-[11px] ${(n.external_overlap ?? 0) >= 0.35 ? "text-rose-300" : "text-emerald-300"}`}>External overlap: {n.external_overlap} {n.closest_external_work ? `· closest: ${n.closest_external_work}` : ""}</div>}
-                                  {reviewButtons("novelty", n.title)}
-                                </div>
-                              ))}
-                              {analysis.novelty_candidates.length===0 && <div className="text-xs text-slate-500">No novelty candidates detected yet.</div>}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="rounded-xl border border-white/8 bg-white/[0.02] p-5">
-                          <div className="mb-3 text-sm font-semibold">6) Research roadmap (what to do next)</div>
-                          <div className="grid gap-3 lg:grid-cols-2">
-                            {analysis.roadmap.map((r) => (
-                              <div key={r.id} className="rounded-lg border border-white/7 bg-[#090e1a] p-3">
-                                <div className="flex items-center gap-2"><span className="rounded bg-cyan-400/10 px-1.5 py-0.5 text-[10px] text-cyan-300">{r.id}</span><span className={`rounded px-1.5 py-0.5 text-[10px] ${prioBadge(r.priority)}`}>{r.priority}</span><div className="text-sm font-medium">{r.goal}</div></div>
-                                <div className="mt-2 text-xs text-slate-400">{r.action}</div>
-                                <div className="mt-2 text-[11px] text-slate-500">Success: {r.success_criteria}</div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      </>
-                    )}
-
-                    <div className="rounded-xl border border-white/8 bg-white/[0.02] p-5">
-                      <div className="mb-3 flex items-center justify-between gap-3">
-                        <div>
-                          <div className="text-sm font-semibold">7) Paper draft (exportable)</div>
-                          <div className="mt-1 text-xs text-slate-500">Evidence-grounded draft. Missing results are left as TODOs (no fabricated results).</div>
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          <button onClick={() => downloadExport("md")} disabled={busy} className="rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200">.md</button>
-                          <button onClick={() => downloadExport("tex")} disabled={busy} className="rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200">.tex</button>
-                          <button onClick={() => downloadExport("bib")} disabled={busy} className="rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200">.bib</button>
-                          <button onClick={() => downloadExport("docx")} disabled={busy} className="rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200">.docx</button>
-                          <button onClick={() => downloadExport("zip")} disabled={busy} className="rounded-lg bg-cyan-400 px-3 py-2 text-xs font-bold text-slate-950">.zip package</button>
-                        </div>
-                      </div>
-                      {draftMd ? <pre className="max-h-[360px] overflow-auto rounded-lg border border-white/8 bg-[#090e1a] p-4 text-xs leading-6 text-slate-200 whitespace-pre-wrap">{draftMd}</pre> : <div className="text-xs text-slate-500">No draft preview yet. Click "Generate paper draft".</div>}
-                    </div>
-                  </>
-                )}
-
-                {tab === "Evidence & Reviews" && (
-                  <>
-                    <div className="rounded-xl border border-white/8 bg-white/[0.02] p-5">
-                      <div className="mb-3 text-sm font-semibold">Evidence inspector</div>
-                      <div className="flex flex-wrap gap-2">
-                        <input value={evidenceQuery} onChange={e=>setEvidenceQuery(e.target.value)} placeholder="Search snippets, labels, locators..." className="min-w-[220px] flex-1 rounded-lg border border-white/10 bg-[#090e1a] px-3 py-2 text-sm outline-none focus:border-cyan-400/50" />
-                        <input value={evidenceKind} onChange={e=>setEvidenceKind(e.target.value)} placeholder="Kind filter (paper_quote, code_ref...)" className="min-w-[180px] flex-1 rounded-lg border border-white/10 bg-[#090e1a] px-3 py-2 text-sm outline-none focus:border-cyan-400/50" />
-                        <button onClick={inspectEvidence} disabled={busy} className="rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-4 py-2 text-sm font-semibold text-cyan-300">Inspect evidence</button>
-                      </div>
-                      <div className="mt-4 overflow-auto">
-                        <table className="w-full min-w-[860px] text-left text-xs">
-                          <thead className="text-slate-400"><tr className="border-b border-white/8"><th className="py-2 pr-3">Source</th><th className="py-2 pr-3">Kind</th><th className="py-2 pr-3">Locator</th><th className="py-2 pr-3">Label</th><th className="py-2">Snippet</th></tr></thead>
-                          <tbody>
-                            {evidenceItems.map((e, i) => (
-                              <tr key={i} className="border-b border-white/5 align-top">
-                                <td className="py-2 pr-3 text-slate-300">{e.source_title || e.source_type}</td>
-                                <td className="py-2 pr-3 text-cyan-300/80">{e.kind}</td>
-                                <td className="py-2 pr-3 text-slate-400">{e.locator}</td>
-                                <td className="py-2 pr-3 text-slate-400">{e.label}</td>
-                                <td className="py-2 text-slate-300">{e.snippet?.slice(0, 260)}</td>
-                              </tr>
-                            ))}
-                            {evidenceItems.length === 0 && <tr><td colSpan={5} className="py-4 text-slate-500">Click "Inspect evidence" to load all page- and code-level citations.</td></tr>}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                    <div className="rounded-xl border border-white/8 bg-white/[0.02] p-5">
-                      <div className="mb-3 text-sm font-semibold">Review decisions</div>
-                      {(project.reviews || []).length === 0 && <div className="text-xs text-slate-500">No decisions recorded yet. Use the review buttons in the Workspace tab on gaps or novelty candidates.</div>}
-                      <div className="space-y-2">
-                        {(project.reviews || []).map((rev) => (
-                          <div key={rev.id} className="flex items-start justify-between gap-3 rounded-lg border border-white/7 bg-[#090e1a] p-3">
-                            <div>
-                              <div className="flex items-center gap-2 text-xs"><span className="rounded border border-cyan-400/20 bg-cyan-400/10 px-2 py-0.5 text-cyan-200">{rev.decision}</span><span className="text-slate-400">{rev.item_type}</span></div>
-                              <div className="mt-1 text-sm text-slate-100">{rev.item_key}</div>
-                              <div className="mt-1 text-[11px] text-slate-500">{new Date(rev.created_at).toLocaleString()}</div>
-                            </div>
-                            <button onClick={() => deleteReview(rev.id)} className="text-[11px] text-slate-500 hover:text-rose-300">Remove</button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                {tab === "Literature & Results" && (
-                  <>
-                    <div className="rounded-xl border border-white/8 bg-white/[0.02] p-5">
-                      <div className="mb-3 flex items-center justify-between gap-2">
-                        <div className="text-sm font-semibold">Broader literature novelty check</div>
-                        <span className="text-[11px] text-amber-200/80">OpenAlex OA · arXiv · Crossref metadata · 30-day news</span>
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        <input value={literatureQuery} onChange={e=>setLiteratureQuery(e.target.value)} placeholder={project.research_question || project.repo_analysis?.research_summary?.slice(0,100) || "Search terms inferred from project and repository"} className="min-w-[240px] flex-1 rounded-lg border border-white/10 bg-[#090e1a] px-3 py-2 text-sm outline-none focus:border-cyan-400/50" />
-                        <label className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#090e1a] px-3 py-2 text-xs text-slate-300"><input type="checkbox" checked={literatureAsync} onChange={e=>setLiteratureAsync(e.target.checked)} /> Async job</label>
-                        <button onClick={runLiteratureCheck} disabled={busy} className="rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-4 py-2 text-sm font-semibold text-cyan-300">Run check</button>
-                      </div>
-                      {project.literature_check && (
-                        <div className="mt-4">
-                          <div className="text-xs text-slate-400">Query: <span className="text-slate-100">{project.literature_check.query}</span> · {project.literature_check.works?.length ?? 0} works · {project.literature_check.news?.length ?? 0} recent news items · checked {project.literature_check.checked_at ? new Date(project.literature_check.checked_at).toLocaleString() : "-"}</div>
-                          <div className="mt-3 space-y-2">
-                            {(project.literature_check.ranked_works || project.literature_check.works || []).map((w, i) => (
-                              <div key={i} className="rounded-lg border border-white/7 bg-[#090e1a] p-3">
-                                <div className="flex items-start justify-between gap-2">
-                                  <div className="text-sm font-medium text-slate-100">{w.title}</div>
-                                  <div className="flex shrink-0 gap-2 text-[10px]">
-                                    {typeof w.overlap === "number" && <span className={`rounded px-2 py-0.5 ${w.overlap >= 0.35 ? "bg-rose-400/15 text-rose-200" : "bg-cyan-400/10 text-cyan-200"}`}>overlap {w.overlap}</span>}
-                                    <span className="rounded bg-white/5 px-2 py-0.5 text-slate-400">{w.source}</span>
-                                  </div>
-                                </div>
-                                <div className="mt-1 text-[11px] text-slate-400">{(w.authors || []).slice(0, 4).join(", ") || "Authors n/a"} · {w.year ?? "?"} · {w.venue || "Venue n/a"}</div>
-                                {w.matching_terms && w.matching_terms.length > 0 && <div className="mt-1 text-[11px] text-slate-500">Matching terms: {w.matching_terms.join(", ")}</div>}
-                                {(w.open_access_url || w.url) && <a href={w.open_access_url || w.url || "#"} target="_blank" rel="noreferrer" className="mt-1 inline-block text-[11px] text-cyan-300 hover:underline">{w.open_access_url ? "Open access copy ↗" : w.doi || w.url}</a>}
-                              </div>
-                            ))}
-                          </div>
-                          {(project.literature_check.news || []).length > 0 && <div className="mt-5 border-t border-white/8 pt-4">
-                            <div className="mb-2 text-xs font-semibold text-slate-200">Recent research and technology news</div>
-                            <div className="space-y-2">
-                              {(project.literature_check.news || []).map((item, i) => <article key={`${item.url}-${i}`} className="rounded-lg border border-white/7 bg-[#090e1a] p-3">
-                                <a href={item.url} target="_blank" rel="noreferrer" className="text-sm font-medium text-cyan-200 hover:underline">{item.title}</a>
-                                <div className="mt-1 text-[11px] text-slate-500">{item.domain || item.source || "News source"}{item.published_at ? ` · ${item.published_at}` : ""}{item.language ? ` · ${item.language}` : ""}</div>
-                              </article>)}
-                            </div>
-                            <p className="mt-2 text-[10px] text-slate-500">News search covers the latest 30 days through GDELT. Headlines provide context, not peer-reviewed evidence.</p>
-                          </div>}
-                          {!project.literature_check.works?.length && !project.literature_check.news?.length && <div className="mt-3 text-xs text-slate-500">No external results returned. Check the source errors or try a shorter topic query.</div>}
-                          {(project.literature_check.errors || []).length > 0 && <div className="mt-2 text-[11px] text-amber-300/80">Source errors: {(project.literature_check.errors || []).join(" · ")}</div>}
-                        </div>
+                {/* Readiness Line */}
+                {readiness && (
+                  <div className="mt-6 flex flex-col gap-2.5 border-t border-[var(--atlas-border)] pt-5 md:flex-row md:items-center md:justify-between">
+                    <div className="text-xs leading-relaxed text-[var(--atlas-ink-secondary)]">
+                      <span className="font-semibold text-[var(--atlas-ink)]">
+                        Publication readiness: {readiness.label}
+                      </span>{" "}
+                      <span className="font-mono-data text-[var(--atlas-accent)]">
+                        {readiness.score}/100
+                      </span>
+                      <span className="mx-2 text-[var(--atlas-border-strong)]">·</span>
+                      <span>
+                        Alignment <span className="font-mono-data">{readiness.breakdown.paper_alignment}%</span>
+                        {" · "}Repo maturity <span className="font-mono-data">{readiness.breakdown.repo_maturity}%</span>
+                        {" · "}Evidence <span className="font-mono-data">{readiness.breakdown.evidence_density}%</span>
+                      </span>
+                      {summary && (
+                        <span className="block pt-1 text-[var(--atlas-ink-muted)]">
+                          Implemented {summary.implemented} · Partial {summary.partial} · Missing {summary.missing} · Different {summary.different ?? 0} · Unclear {summary.unclear} · {summary.evidence_count} evidence items
+                        </span>
                       )}
+                      <span className="block pt-0.5 text-[11px] text-[var(--atlas-ink-muted)]">
+                        {readiness.note}
+                      </span>
                     </div>
-                    <div className="rounded-xl border border-white/8 bg-white/[0.02] p-5">
-                      <div className="mb-3 text-sm font-semibold">Measured experiment results (evidence, not simulated)</div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input type="file" accept=".csv,.json" onChange={e=>setResultsFile(e.target.files?.[0] || null)} className="block text-xs text-slate-400 file:mr-3 file:rounded file:border-0 file:bg-white/10 file:px-3 file:py-2 file:text-slate-200" />
-                        <button onClick={uploadResults} disabled={busy} className="rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-4 py-2 text-xs font-semibold text-cyan-300">Upload results</button>
-                      </div>
-                      <textarea value={resultsJson} onChange={e=>setResultsJson(e.target.value)} placeholder='Or paste JSON rows: [{"method":"GCN","dataset":"Cora","accuracy":"81.5"}]' className="mt-3 h-20 w-full resize-none rounded-lg border border-white/10 bg-[#090e1a] px-3 py-2 text-xs outline-none focus:border-cyan-400/50" />
-                      <div className="mt-3 space-y-2">
-                        {(project.measured_results || []).map((r) => (
-                          <div key={r.id} className="flex items-start justify-between gap-3 rounded-lg border border-white/7 bg-[#090e1a] p-3 text-xs">
-                            <div><div className="text-slate-300">{r.source} · row {r.row}</div><div className="mt-1 text-slate-400">{Object.entries(r.fields).map(([k,v]) => `${k}=${v}`).join(" · ")}</div></div>
-                            <button onClick={() => deleteResult(r.id)} className="text-[11px] text-slate-500 hover:text-rose-300">Remove</button>
-                          </div>
-                        ))}
-                        {(project.measured_results || []).length === 0 && <div className="text-xs text-slate-500">No measured results uploaded. Uploaded rows are inserted into the draft and evidence inspector.</div>}
-                      </div>
+                    <div
+                      className="h-1.5 w-full shrink-0 overflow-hidden rounded-full bg-[var(--atlas-surface-subtle)] md:w-48"
+                      role="progressbar"
+                      aria-valuenow={readiness.score}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-label="Publication readiness score"
+                    >
+                      <div
+                        className="h-full rounded-full bg-[var(--atlas-accent)] transition-all duration-300"
+                        style={{ width: `${Math.min(100, Math.max(0, readiness.score))}%` }}
+                      />
                     </div>
-                    {demoResult && <div className="rounded-xl border border-cyan-400/20 bg-[#090e1a] p-5"><div className="mb-2 text-sm font-semibold text-cyan-200">Real demo experiment result (Cora GCN)</div><pre className="overflow-auto text-xs leading-6 text-cyan-100">{demoResult}</pre></div>}
-                  </>
-                )}
-
-                {tab === "Exports & Sharing" && (
-                  <>
-                    <div className="rounded-xl border border-white/8 bg-white/[0.02] p-5">
-                      <div className="mb-3 text-sm font-semibold">Research paper package</div>
-                      <p className="text-xs text-slate-400">Markdown, LaTeX, BibTeX, DOCX and a ZIP bundle (draft.md, draft.tex, references.bib, evidence_and_analysis.json). TODOs mark missing measured results.</p>
-                      <div className="mt-4 flex flex-wrap gap-2">
-                        {(["md", "tex", "bib", "docx", "zip"] as const).map((fmt) => (
-                          <button key={fmt} onClick={() => downloadExport(fmt)} disabled={busy} className={`rounded-lg px-4 py-2 text-xs font-bold ${fmt === "zip" ? "bg-cyan-400 text-slate-950" : "border border-white/10 bg-white/5 text-slate-200"}`}>Download .{fmt}</button>
-                        ))}
-                      </div>
-                      {bibTxt && <pre className="mt-4 max-h-[260px] overflow-auto rounded-lg border border-white/8 bg-[#090e1a] p-3 text-xs text-slate-300 whitespace-pre-wrap">{bibTxt}</pre>}
-                    </div>
-                    <div className="rounded-xl border border-white/8 bg-white/[0.02] p-5">
-                      <div className="mb-3 text-sm font-semibold">Read-only share link</div>
-                      <div className="flex flex-wrap gap-2">
-                        <button onClick={createShare} disabled={busy} className="rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-4 py-2 text-xs font-semibold text-cyan-300">Create / copy share link</button>
-                        {shareUrl && <button onClick={deleteShare} disabled={busy} className="rounded-lg border border-rose-400/25 bg-rose-400/10 px-4 py-2 text-xs font-semibold text-rose-200">Revoke</button>}
-                      </div>
-                      {shareUrl && <div className="mt-3 flex items-center gap-2 rounded-lg border border-white/8 bg-[#090e1a] p-3 text-xs"><a href={shareUrl} target="_blank" rel="noreferrer" className="break-all text-cyan-300 hover:underline">{shareUrl}</a><button onClick={() => navigator.clipboard?.writeText(shareUrl)} className="ml-auto shrink-0 rounded border border-white/10 px-2 py-1 text-slate-300">Copy</button></div>}
-                    </div>
-                    {caps && <div className="rounded-xl border border-white/8 bg-white/[0.02] p-5">
-                      <div className="mb-3 text-sm font-semibold">Platform capabilities</div>
-                      <div className="flex flex-wrap gap-2 text-[11px]">{caps.features.map(f => <span key={f} className="rounded border border-white/10 bg-[#090e1a] px-2 py-1 text-slate-300">{f}</span>)}</div>
-                    </div>}
-                  </>
-                )}
-
-                {tab === "Agent API" && (
-                  <div className="rounded-xl border border-white/8 bg-white/[0.02] p-5">
-                    <div className="mb-3 text-sm font-semibold">Agent interoperability (discovery + invoke)</div>
-                    <p className="text-xs text-slate-400">External agents can discover ATLAS via <code className="text-cyan-300">/.well-known/agent-card.json</code> and <code className="text-cyan-300">/agent-manifest.json</code>, then invoke tasks through <code className="text-cyan-300">POST /api/v1/agent/invoke</code>.</p>
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <a href={`${API}/.well-known/agent-card.json`} target="_blank" rel="noreferrer" className="rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs text-cyan-200">Agent card ↗</a>
-                      <a href={`${API}/agent-manifest.json`} target="_blank" rel="noreferrer" className="rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs text-cyan-200">Manifest ↗</a>
-                      <a href={`${API}/docs`} target="_blank" rel="noreferrer" className="rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs text-cyan-200">OpenAPI docs ↗</a>
-                    </div>
-                    <div className="mt-4 flex flex-wrap gap-2">
-                      <select value={agentTask} onChange={e=>setAgentTask(e.target.value)} className="rounded-lg border border-white/10 bg-[#090e1a] px-3 py-2 text-xs text-slate-200">
-                        {["status", "summarize", "analyze", "literature-check", "evidence", "draft"].map(t => <option key={t} value={t}>{t}</option>)}
-                      </select>
-                      <button onClick={invokeAgent} disabled={busy} className="rounded-lg bg-cyan-400 px-4 py-2 text-xs font-bold text-slate-950">Invoke agent</button>
-                    </div>
-                    {agentOutput && <pre className="mt-4 max-h-[460px] overflow-auto rounded-lg border border-white/8 bg-[#090e1a] p-4 text-xs text-slate-200 whitespace-pre-wrap">{agentOutput}</pre>}
                   </div>
                 )}
 
-                {tab === "Research Chat" && (
-                  <div className="rounded-xl border border-white/8 bg-white/[0.02] p-5">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <div className="text-sm font-semibold">ATLAS research assistant</div>
-                        <p className="mt-1 text-xs text-slate-400">Ask about this project’s evidence, implementation status, research gaps, potential contributions, experiments, or paper draft.</p>
+                {/* 4-Step Research Workflow Strip */}
+                <nav
+                  aria-label="Research workflow"
+                  className="mt-6 grid grid-cols-2 gap-3 border-t border-[var(--atlas-border)] pt-5 lg:grid-cols-4"
+                >
+                  {(
+                    [
+                      {
+                        num: "01",
+                        label: "Connect repository",
+                        done: Boolean(project.repo_analysis),
+                        meta: project.repo_analysis ? `${project.repo_analysis.file_count} files scanned` : "GitHub URL or ZIP",
+                        action: () => {
+                          setTab("Overview");
+                          window.setTimeout(() => document.getElementById("sources-heading")?.scrollIntoView({ behavior: "smooth" }), 30);
+                        },
+                      },
+                      {
+                        num: "02",
+                        label: "Add papers",
+                        done: (project.papers?.length ?? 0) > 0,
+                        meta: (project.papers?.length ?? 0) > 0 ? `${project.papers.length} paper(s) loaded` : "PDF, arXiv, DOI, or text",
+                        action: () => {
+                          setTab("Overview");
+                          window.setTimeout(() => document.getElementById("sources-heading")?.scrollIntoView({ behavior: "smooth" }), 30);
+                        },
+                      },
+                      {
+                        num: "03",
+                        label: "Review evidence",
+                        done: Boolean(analysis),
+                        meta: analysis ? `${summary?.evidence_count ?? 0} citations traced` : "Run analysis to compare",
+                        action: () => {
+                          if (analysis) {
+                            setTab("Overview");
+                            window.setTimeout(() => document.getElementById("alignment-heading")?.scrollIntoView({ behavior: "smooth" }), 30);
+                          } else {
+                            analyze();
+                          }
+                        },
+                      },
+                      {
+                        num: "04",
+                        label: "Plan publication",
+                        done: Boolean(project.paper_draft || (project.measured_results?.length ?? 0) > 0),
+                        meta: project.paper_draft ? "Draft ready for edits" : "Results & export package",
+                        action: () => setTab("Exports & Sharing"),
+                      },
+                    ] as const
+                  ).map((step) => (
+                    <button
+                      key={step.num}
+                      type="button"
+                      onClick={step.action}
+                      className="rounded-lg border border-[var(--atlas-border)] bg-[var(--atlas-surface)] px-3.5 py-2.5 text-left transition hover:border-[var(--atlas-border-strong)] hover:bg-[var(--atlas-surface-subtle)]"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-mono-data text-[var(--atlas-ink-muted)]">{step.num}</span>
+                        <span className={step.done ? "font-medium text-[var(--atlas-positive)]" : "text-[var(--atlas-ink-muted)]"}>
+                          {step.done ? "Done" : "Pending"}
+                        </span>
                       </div>
-                      <span className={`rounded border px-2 py-1 text-[11px] ${geminiEnabled ? "border-emerald-400/20 bg-emerald-400/10 text-emerald-200" : "border-amber-400/20 bg-amber-400/10 text-amber-200"}`}>{geminiEnabled ? "Gemini connected" : "Local fallback · add GEMINI_API_KEY to .env and restart backend"}</span>
-                    </div>
-                    {!analysis && <div className="mt-4 rounded-lg border border-amber-400/20 bg-amber-400/5 p-3 text-xs text-amber-100">Run project analysis first so chat answers can use the paper and repository evidence.</div>}
-                    <div className="mt-4 max-h-[460px] min-h-40 space-y-3 overflow-y-auto rounded-lg border border-white/8 bg-[#090e1a] p-4">
-                      {chatMessages.length === 0 && <p className="text-xs text-slate-500">Your project conversation will appear here.</p>}
-                      {chatMessages.map((message, index) => <div key={`${message.created_at || "message"}-${index}`} className={`max-w-[90%] rounded-lg px-3 py-2 text-sm ${message.role === "user" ? "ml-auto bg-cyan-400/10 text-cyan-50" : "bg-white/5 text-slate-200"}`}>
-                        <div className="mb-1 text-[10px] uppercase tracking-wide text-slate-500">{message.role === "user" ? "You" : message.provider || "ATLAS"}</div>
-                        <div className="whitespace-pre-wrap">{message.content}</div>
-                      </div>)}
-                    </div>
-                    <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-                      <textarea value={chatInput} onChange={e => setChatInput(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendChat(); } }} placeholder="Ask a question about your project… (Enter to send, Shift+Enter for a new line)" rows={3} className="min-w-0 flex-1 rounded-lg border border-white/10 bg-[#090e1a] px-3 py-2 text-sm outline-none focus:border-cyan-400/50" />
-                      <div className="flex gap-2 sm:flex-col">
-                        <button onClick={sendChat} disabled={busy || !analysis || !chatInput.trim()} className="rounded-lg bg-cyan-400 px-4 py-2 text-xs font-bold text-slate-950 disabled:opacity-50">Send</button>
-                        <button onClick={clearChat} disabled={busy || chatMessages.length === 0} title="Permanently delete this project's saved chat history" className="rounded-lg border border-rose-400/20 bg-rose-400/5 px-4 py-2 text-xs text-rose-200 disabled:opacity-50">Delete chat history</button>
-                      </div>
-                    </div>
-                    <p className="mt-2 text-[11px] text-slate-500">Gemini replies are grounded in the selected project context. Verify citations and claims before including them in a submission.</p>
-                  </div>
-                )}
+                      <div className="mt-1 text-xs font-semibold text-[var(--atlas-ink)]">{step.label}</div>
+                      <div className="mt-0.5 truncate text-[11px] text-[var(--atlas-ink-muted)]">{step.meta}</div>
+                    </button>
+                  ))}
+                </nav>
+              </header>
 
-                {analysis?.limitations?.length ? (
-                  <div className="rounded-xl border border-amber-400/20 bg-amber-400/5 p-5">
-                    <div className="text-sm font-semibold text-amber-200">Limitations / honesty notes</div>
-                    <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-amber-100/90">{analysis.limitations.map((l, i) => <li key={i}>{l}</li>)}</ul>
-                  </div>
-                ) : null}
-              </>
-            )}
-          </section>
-        </div>
+              {/* Active View */}
+              {tab === "Overview" && (
+                <OverviewTab
+                  project={project}
+                  analysis={analysis}
+                  caps={caps}
+                  busy={busy}
+                  draftMd={draftMd}
+                  useOcr={useOcr}
+                  useLlm={useLlm}
+                  setUseOcr={setUseOcr}
+                  setUseLlm={setUseLlm}
+                  onAddPaperText={addPaperText}
+                  onUploadPdfs={uploadPdfs}
+                  onDeletePaper={deletePaper}
+                  onConnectRepo={connectRepo}
+                  onUploadZip={uploadZip}
+                  onAddReview={addReview}
+                  onDownloadExport={downloadExport}
+                  onGenerateDraft={makeDraft}
+                  onOpenDraftEditor={() => {
+                    if (!draftMd) makeDraft();
+                    setTab("Exports & Sharing");
+                  }}
+                  onOpenLiterature={() => setTab("Literature & Results")}
+                />
+              )}
+
+              {tab === "Evidence & Reviews" && (
+                <EvidenceReviewsTab
+                  project={project}
+                  busy={busy}
+                  evidenceQuery={evidenceQuery}
+                  evidenceKind={evidenceKind}
+                  evidenceItems={evidenceItems}
+                  setEvidenceQuery={setEvidenceQuery}
+                  setEvidenceKind={setEvidenceKind}
+                  onInspectEvidence={inspectEvidence}
+                  onDeleteReview={deleteReview}
+                />
+              )}
+
+              {tab === "Literature & Results" && (
+                <LiteratureResultsTab
+                  project={project}
+                  busy={busy}
+                  literatureQuery={literatureQuery}
+                  literatureAsync={literatureAsync}
+                  resultsFile={resultsFile}
+                  resultsJson={resultsJson}
+                  demoResult={demoResult}
+                  setLiteratureQuery={setLiteratureQuery}
+                  setLiteratureAsync={setLiteratureAsync}
+                  setResultsFile={setResultsFile}
+                  setResultsJson={setResultsJson}
+                  onRunLiteratureCheck={runLiteratureCheck}
+                  onUploadResults={uploadResults}
+                  onDeleteResult={deleteResult}
+                />
+              )}
+
+              {tab === "Exports & Sharing" && (
+                <ExportsSharingTab
+                  caps={caps}
+                  busy={busy}
+                  draftMd={draftMd}
+                  bibTxt={bibTxt}
+                  latexTemplate={latexTemplate}
+                  setLatexTemplate={setLatexTemplate}
+                  setDraftMd={setDraftMd}
+                  shareUrl={shareUrl}
+                  shareJsonUrl={shareJsonUrl}
+                  onGenerateDraft={makeDraft}
+                  onSaveDraft={saveDraft}
+                  onResetDraft={resetDraft}
+                  onRewriteSection={rewriteDraftSection}
+                  onDownloadExport={downloadExport}
+                  onCreateShare={createShare}
+                  onDeleteShare={deleteShare}
+                />
+              )}
+
+              {tab === "Agent API" && (
+                <AgentApiTab
+                  apiBase={API}
+                  busy={busy}
+                  agentTask={agentTask}
+                  agentOutput={agentOutput}
+                  jobs={jobs}
+                  setAgentTask={setAgentTask}
+                  onInvokeAgent={invokeAgent}
+                  onRefreshJobs={refreshJobs}
+                  onDeleteJob={deleteJob}
+                />
+              )}
+
+              {/* Limitations */}
+              {analysis?.limitations && analysis.limitations.length > 0 && (
+                <footer className="border-t border-[var(--atlas-border)] pt-6">
+                  <h2 className="text-xs font-semibold text-[var(--atlas-ink-muted)]">
+                    Methodological notes and limitations
+                  </h2>
+                  <ul className="mt-2 space-y-1 text-xs leading-relaxed text-[var(--atlas-ink-muted)]">
+                    {analysis.limitations.map((l, i) => (
+                      <li key={i}>— {l}</li>
+                    ))}
+                  </ul>
+                </footer>
+              )}
+            </div>
+          )}
+        </main>
       </div>
-    </main>
+
+      {/* Floating Ask ATLAS trigger (hidden when full-page chat or drawer is open) */}
+      {tab !== "Knowledge Chat" && !chatDrawerOpen && (
+        <button
+          type="button"
+          onClick={() => setChatDrawerOpen(true)}
+          aria-label="Open ATLAS Knowledge Chatbot"
+          className="atlas-btn-primary fixed right-5 bottom-5 z-30 rounded-full px-4 py-2.5 text-sm shadow-lg"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M2.5 3.5h11a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H6.5l-3.5 2.5V11.5h-.5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1Z" />
+          </svg>
+          Ask ATLAS
+        </button>
+      )}
+
+      {/* Slide-over All-Knowledge Chatbot Drawer */}
+      {chatDrawerOpen && (
+        <div className="fixed inset-0 z-50 flex justify-end">
+          <div
+            className="absolute inset-0 bg-black/35"
+            onClick={() => setChatDrawerOpen(false)}
+            aria-hidden="true"
+          />
+          <div className="relative z-10 h-full w-full max-w-[460px] border-l border-[var(--atlas-border)] bg-[var(--atlas-surface)] shadow-2xl">
+            <KnowledgeChatbot
+              mode="drawer"
+              activeProject={project}
+              apiKey={apiKey}
+              onOpenApiKey={() => setApiKeyOpen(true)}
+              onClose={() => setChatDrawerOpen(false)}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Modals */}
+      <NewProjectModal
+        open={newProjectOpen}
+        busy={busy}
+        onClose={() => setNewProjectOpen(false)}
+        onCreate={createProject}
+      />
+      {project && (
+        <EditProjectModal
+          key={`${project.id}-${String(editProjectOpen)}`}
+          open={editProjectOpen}
+          busy={busy}
+          initial={{
+            name: project.name,
+            domain: project.domain,
+            target_venue: project.target_venue,
+            research_question: project.research_question,
+          }}
+          onClose={() => setEditProjectOpen(false)}
+          onSave={updateProject}
+        />
+      )}
+      <ApiKeyModal
+        key={String(apiKeyOpen)}
+        open={apiKeyOpen}
+        value={apiKey}
+        authRequired={Boolean(caps?.auth_required)}
+        onClose={() => setApiKeyOpen(false)}
+        onSave={saveApiKey}
+      />
+      <ConfirmModal
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ""}
+        message={confirmState?.message || ""}
+        confirmLabel={confirmState?.confirmLabel}
+        destructive={confirmState?.destructive}
+        busy={busy}
+        onConfirm={() => confirmState?.onConfirm()}
+        onCancel={() => setConfirmState(null)}
+      />
+    </div>
   );
 }
