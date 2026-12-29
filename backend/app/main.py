@@ -133,7 +133,7 @@ PUBLIC_PATHS = {
 }
 
 
-def guard(request: Request) -> None:
+async def guard(request: Request) -> None:
     """Optional API-token auth; share links and discovery surfaces remain public."""
     path = request.url.path
     if path in PUBLIC_PATHS or path.startswith("/api/v1/shares/"):
@@ -153,7 +153,7 @@ app.add_middleware(
 
 @app.get("/health", include_in_schema=False)
 @app.get("/api/v1/health")
-def health():
+async def health():
     return {"status": "ok", "service": "atlas-backend", "version": VERSION, "timestamp": utc_now()}
 
 

@@ -1,4 +1,4 @@
-﻿# ATLAS — Research-to-Paper Intelligence Platform (v0.6.0)
+# ATLAS — Research-to-Paper Intelligence Platform (v0.7.0)
 
 ATLAS turns multiple research papers + a code project into an **evidence-backed research plan and publishable paper package**.
 
@@ -67,13 +67,14 @@ See [`docs/deployment.md`](docs/deployment.md) for Docker, Postgres, auth, LLM, 
 | Variable | Purpose |
 | --- | --- |
 | `ATLAS_LLM_BASE_URL`, `ATLAS_LLM_API_KEY`, `ATLAS_LLM_MODEL` | Enable OpenAI-compatible structured extraction/comparison |
+| `GROQ_API_KEY`, `GROQ_MODEL` | Enable Groq chat; the default model supports Groq browser search |
 | `ATLAS_API_TOKEN` | Require `x-api-key` / `Bearer` on API routes (health, capabilities, discovery & share links stay public) |
 | `ATLAS_DATABASE_URL` | PostgreSQL state backend via SQLAlchemy; falls back to `data/atlas_state.json` |
 | `ATLAS_BACKEND_ORIGIN` | Server-side proxy target for Next.js same-origin deployment |
 | `NEXT_PUBLIC_ATLAS_API` | Browser API base URL; set to empty string for same-origin |
 
-## API (v0.6.0)
-- Discovery & status: `GET /api/v1/health`, `/api/v1/capabilities`, `/api/v1/overview`, `/.well-known/agent-card.json`, `/agent-manifest.json`
+## API (v0.7.0)
+- Discovery & status: `GET /health`, `/api/v1/health`, `/api/v1/capabilities`, `/api/v1/overview`, `/.well-known/agent-card.json`, `/agent-manifest.json`
 - Projects: `POST /api/v1/projects`, `GET /api/v1/projects`, `GET/DELETE /api/v1/projects/{id}`, `POST /api/v1/projects/seed-demo`
 - Papers: `POST /papers/import`, `/papers/upload` (`use_ocr`, `use_llm`), `/papers/upload-many` (`use_ocr`, `use_llm`), `GET /papers`, `DELETE /papers/{paper_id}`
 - Repo: `POST /repo/connect` (GitHub), `POST /repo/upload-zip` (ZIP)

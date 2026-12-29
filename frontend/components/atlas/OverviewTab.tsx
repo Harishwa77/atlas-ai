@@ -224,9 +224,15 @@ export function OverviewTab({
                   disabled={!caps?.ocr.available}
                   className="accent-[var(--atlas-accent)]"
                 />
-                {caps?.ocr.available ? "OCR (Gemini PDF)" : "OCR (unavailable)"}
+                {caps?.ocr.available ? "Scanned PDF OCR" : "Scanned PDF OCR (API key needed)"}
               </label>
             </div>
+
+            {!caps?.ocr.available && (
+              <p className="mx-auto mt-3 max-w-xl text-xs text-[var(--atlas-ink-muted)]">
+                {caps?.ocr.setup_hint || "Add GEMINI_API_KEY to frontend/.env.local and restart the app. Then enable scanned PDF OCR before uploading."}
+              </p>
+            )}
 
             {pdfFiles.length > 0 && (
               <div className="mt-4 space-y-2 border-t border-[var(--atlas-border)] pt-3 text-left">
@@ -411,6 +417,101 @@ export function OverviewTab({
                 </p>
               )}
 
+              <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className="rounded-lg border border-[var(--atlas-border)] bg-[var(--atlas-surface-subtle)] px-3 py-2">
+                  <dt className="text-[10px] uppercase tracking-wide text-[var(--atlas-ink-muted)]">Branch</dt>
+                  <dd className="mt-0.5 truncate text-sm font-semibold text-[var(--atlas-ink)]">{project.repo_analysis.default_branch || "Unknown"}</dd>
+                </div>
+                <div className="rounded-lg border border-[var(--atlas-border)] bg-[var(--atlas-surface-subtle)] px-3 py-2">
+                  <dt className="text-[10px] uppercase tracking-wide text-[var(--atlas-ink-muted)]">Stars</dt>
+                  <dd className="mt-0.5 text-sm font-semibold text-[var(--atlas-ink)]">{project.repo_analysis.stars?.toLocaleString() ?? "Unknown"}</dd>
+                </div>
+                <div className="rounded-lg border border-[var(--atlas-border)] bg-[var(--atlas-surface-subtle)] px-3 py-2">
+                  <dt className="text-[10px] uppercase tracking-wide text-[var(--atlas-ink-muted)]">License</dt>
+                  <dd className="mt-0.5 truncate text-sm font-semibold text-[var(--atlas-ink)]">{project.repo_analysis.license || "Not detected"}</dd>
+                </div>
+                <div className="rounded-lg border border-[var(--atlas-border)] bg-[var(--atlas-surface-subtle)] px-3 py-2">
+                  <dt className="text-[10px] uppercase tracking-wide text-[var(--atlas-ink-muted)]">Files reviewed</dt>
+                  <dd className="mt-0.5 text-sm font-semibold text-[var(--atlas-ink)]">{project.repo_analysis.scan?.files_read ?? "Unknown"} / {project.repo_analysis.scan?.text_candidate_count ?? "Unknown"}</dd>
+                </div>
+              </dl>
+
+              {project.repo_analysis.technology_stack?.length ? (
+                <div>
+                  <h4 className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--atlas-ink-muted)]">Detected stack and dependencies</h4>
+                  <div className="flex flex-wrap gap-1.5">
+                    {project.repo_analysis.technology_stack.map((item) => (
+                      <span key={item} className="rounded-md border border-[var(--atlas-border)] bg-[var(--atlas-surface-subtle)] px-2 py-1 text-[10px] text-[var(--atlas-ink-secondary)]">{item}</span>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {project.repo_analysis.topics?.length ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {project.repo_analysis.topics.map((topic) => (
+                    <span key={topic} className="rounded-full border border-[var(--atlas-border)] px-2 py-0.5 text-[10px] text-[var(--atlas-ink-muted)]">#{topic}</span>
+                  ))}
+                </div>
+              ) : null}
+
+              {project.repo_analysis.readme_sections?.length ? (
+                <p className="text-[11px] leading-relaxed text-[var(--atlas-ink-muted)]">
+                  README sections: {project.repo_analysis.readme_sections.slice(0, 8).join(" · ")}
+                </p>
+              ) : null}
+
+              {project.repo_analysis.files_by_extension && Object.keys(project.repo_analysis.files_by_extension).length > 0 ? (
+                <div className="text-[11px] text-[var(--atlas-ink-muted)]">
+                  File types: {Object.entries(project.repo_analysis.files_by_extension).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([ext, count]) => `${ext} ${count}`).join(" · ")}
+                </div>
+              ) : null}
+
+              {project.repo_analysis.top_level_structure?.length ? (
+                <div className="border-t border-[var(--atlas-border)] pt-3">
+                  <h4 className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--atlas-ink-muted)]">Repository structure</h4>
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                    {project.repo_analysis.top_level_structure.map((item) => (
+                      <div key={item.name} className="flex items-center justify-between gap-3 rounded-md bg-[var(--atlas-surface-subtle)] px-2.5 py-2 text-xs">
+                        <span className="min-w-0 truncate font-mono-data text-[var(--atlas-ink)]">{item.name}</span>
+                        <span className="shrink-0 text-[var(--atlas-ink-muted)]">{item.role} · {item.file_count}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {project.repo_analysis.entrypoints?.length ? (
+                <div className="border-t border-[var(--atlas-border)] pt-3">
+                  <h4 className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--atlas-ink-muted)]">Likely entry points</h4>
+                  <div className="flex flex-wrap gap-1.5">
+                    {project.repo_analysis.entrypoints.slice(0, 12).map((file) => (
+                      <code key={file} className="rounded-md border border-[var(--atlas-border)] px-2 py-1 text-[10px] text-[var(--atlas-ink-secondary)]">{file}</code>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {project.repo_analysis.key_files?.length ? (
+                <div className="border-t border-[var(--atlas-border)] pt-3">
+                  <h4 className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--atlas-ink-muted)]">Important project files</h4>
+                  <div className="flex flex-wrap gap-1.5">
+                    {project.repo_analysis.key_files.slice(0, 16).map((file) => (
+                      <code key={file} className="rounded-md border border-[var(--atlas-border)] px-2 py-1 text-[10px] text-[var(--atlas-ink-secondary)]">{file}</code>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {project.repo_analysis.inferred_capabilities?.length ? (
+                <div className="border-t border-[var(--atlas-border)] pt-3">
+                  <h4 className="mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--atlas-ink-muted)]">What the scan found</h4>
+                  <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-[var(--atlas-ink-secondary)]">
+                    {project.repo_analysis.inferred_capabilities.map((item) => <li key={item}>{item}</li>)}
+                  </ul>
+                </div>
+              ) : null}
+
               <dl className="grid grid-cols-1 gap-2 border-t border-[var(--atlas-border)] pt-3 text-xs sm:grid-cols-3">
                 <div>
                   <dt className="text-[var(--atlas-ink-muted)]">Models</dt>
@@ -447,6 +548,11 @@ export function OverviewTab({
 
               {project.repo_analysis.analysis_note && (
                 <p className="text-xs text-[var(--atlas-ink-muted)]">{project.repo_analysis.analysis_note}</p>
+              )}
+              {project.repo_analysis.scan?.note && (
+                <p className="rounded-md bg-[var(--atlas-surface-subtle)] px-3 py-2 text-[11px] leading-relaxed text-[var(--atlas-ink-muted)]">
+                  Coverage: {project.repo_analysis.scan.note} The recursive file tree {project.repo_analysis.scan.tree_complete ? "was complete." : "was truncated by GitHub."}
+                </p>
               )}
             </div>
           ) : (

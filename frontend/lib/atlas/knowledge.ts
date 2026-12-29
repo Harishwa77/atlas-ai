@@ -134,11 +134,22 @@ function summarizeProjectCompact(project: ProjectRecord, terms: string[]): strin
   }
   if (repo) {
     lines.push(
-      `Repository: ${repo.repo_url} | files=${repo.file_count} | languages=${repo.languages.slice(0, 8).join(", ")} | detected=${JSON.stringify(repo.detected)}`
+      `Repository: ${repo.repo_url} | description=${repo.description || "n/a"} | branch=${repo.default_branch || "n/a"} | files=${repo.file_count} | scanned text=${repo.scan?.files_read ?? 0}/${repo.scan?.text_candidate_count ?? 0} | languages=${repo.languages.slice(0, 12).join(", ")} | detected=${JSON.stringify(repo.detected)}`
     );
     if (repo.research_summary) {
-      lines.push(`Repo summary: ${repo.research_summary.slice(0, 450)}`);
+      lines.push(`Repo summary: ${repo.research_summary.slice(0, 1000)}`);
     }
+    lines.push(`Repository algorithm/model terms found in scanned text: ${(repo.detected?.models || []).join(", ") || "none detected"}`);
+    const algorithmEvidence = (repo.evidence || [])
+      .filter((e) => e.label?.startsWith("models:"))
+      .slice(0, 12)
+      .map((e) => `${e.locator}: ${e.snippet}`);
+    if (algorithmEvidence.length) lines.push(`Repository algorithm evidence: ${algorithmEvidence.join(" | ")}`);
+    if (repo.technology_stack?.length) lines.push(`Repo technology stack: ${repo.technology_stack.join(", ")}`);
+    if (repo.top_level_structure?.length) lines.push(`Repo structure: ${repo.top_level_structure.map((x) => `${x.name} (${x.role}, ${x.file_count} files)`).join("; ")}`);
+    if (repo.entrypoints?.length) lines.push(`Repo likely entry points: ${repo.entrypoints.slice(0, 20).join(", ")}`);
+    if (repo.inferred_capabilities?.length) lines.push(`Repo scan findings: ${repo.inferred_capabilities.join("; ")}`);
+    if (repo.scan?.note) lines.push(`Repo scan coverage: ${repo.scan.note}`);
   }
   if (analysis?.gaps?.length) {
     lines.push(

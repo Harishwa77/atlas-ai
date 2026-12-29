@@ -603,7 +603,7 @@ export function ResearchChatTab({
           </p>
         </div>
         <span className="text-xs text-[var(--atlas-ink-muted)]">
-          {geminiEnabled ? "Gemini connected" : "Local evidence mode"}
+          {geminiEnabled ? "Groq connected" : "Local evidence mode"}
         </span>
       </div>
 

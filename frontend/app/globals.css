@@ -19,6 +19,9 @@
   --atlas-danger: #a62626;
   --atlas-danger-soft: #fdf2f2;
   --atlas-focus: rgba(15, 81, 50, 0.45);
+  --font-jakarta: "Segoe UI", Aptos, system-ui, sans-serif;
+  --font-fraunces: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  --font-plex-mono: "Cascadia Code", Consolas, "Liberation Mono", monospace;
 }
 
 .dark {

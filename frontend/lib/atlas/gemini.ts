@@ -1,5 +1,35 @@
-import { GoogleGenAI } from "@google/genai";
 import type { ChatEntry, ChatSource } from "./types";
+
+type InteractionStep = {
+  type?: string;
+  content?: ContentBlock[];
+};
+
+type InteractionResponse = {
+  output_text?: string;
+  steps?: InteractionStep[];
+  [key: string]: unknown;
+};
+
+type InteractionEvent = {
+  event_type?: string;
+  delta?: { type?: string; text?: string; annotations?: CitationAnnotation[] };
+  interaction?: InteractionResponse;
+  step?: InteractionStep;
+};
+
+type InteractionRequest = Record<string, unknown> & { stream?: boolean };
+type EmbeddingResult = { embeddings?: { values?: number[] }[] };
+
+type GeminiClient = {
+  interactions: {
+    create(params: InteractionRequest & { stream: true }): Promise<AsyncIterable<InteractionEvent>>;
+    create(params: InteractionRequest & { stream?: false | undefined }): Promise<InteractionResponse>;
+  };
+  models: {
+    embedContent(params: { model: string; contents: string[] }): Promise<EmbeddingResult>;
+  };
+};
 
 const DEPRECATED_MODELS = new Set([
   "gemini-1.5-flash",
@@ -41,15 +71,93 @@ export function getKnowledgeModel(): string {
   return "gemini-helium";
 }
 
-export function createGeminiClient(): GoogleGenAI {
+function responseText(interaction: InteractionResponse): string {
+  if (typeof interaction.output_text === "string") return interaction.output_text;
+  return (interaction.steps || [])
+    .filter((step) => step.type === "model_output")
+    .flatMap((step) => step.content || [])
+    .filter((part) => part.type === "text" && typeof part.text === "string")
+    .map((part) => part.text || "")
+    .join("");
+}
+
+async function geminiRequest(path: string, body: Record<string, unknown>): Promise<Response> {
+  const apiKey = getGeminiApiKey();
+  if (!apiKey) throw new Error("GEMINI_API_KEY is not configured on the server.");
+  const baseUrl = (process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta").replace(/\/$/, "");
+  return fetch(`${baseUrl}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey, "User-Agent": "aistudio-build" },
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+}
+
+async function* readSse(response: Response): AsyncGenerator<InteractionEvent, void, void> {
+  if (!response.body) throw new Error("Gemini returned an empty streaming response.");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      pending = (pending + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
+      let boundary = pending.indexOf("\n\n");
+      while (boundary >= 0) {
+        const frame = pending.slice(0, boundary);
+        pending = pending.slice(boundary + 2);
+        const data = frame.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).join("\n");
+        if (data && data !== "[DONE]") {
+          const event = JSON.parse(data) as InteractionEvent;
+          if (event.event_type === "error") {
+            const error = (event as InteractionEvent & { error?: { message?: string } }).error;
+            throw new Error(error?.message || "Gemini streaming request failed.");
+          }
+          yield event;
+        }
+        boundary = pending.indexOf("\n\n");
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function createInteraction(params: InteractionRequest): Promise<InteractionResponse | AsyncIterable<InteractionEvent>> {
+  const response = await geminiRequest("/interactions", params);
+  if (!response.ok) {
+    const body = await response.text();
+    const error = new Error(`Gemini HTTP ${response.status}: ${body.slice(0, 800)}`) as Error & { statusCode?: number; body?: string };
+    error.statusCode = response.status;
+    error.body = body.slice(0, 800);
+    throw error;
+  }
+  if (params.stream) return readSse(response);
+  const payload = (await response.json()) as { interaction?: InteractionResponse } & InteractionResponse;
+  const interaction = payload.interaction || payload;
+  return { ...interaction, output_text: responseText(interaction) };
+}
+
+export function createGeminiClient(): GeminiClient {
   const apiKey = getGeminiApiKey();
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY is not configured on the server.");
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { "User-Agent": "aistudio-build" } },
-  });
+  return {
+    interactions: {
+      create: createInteraction as GeminiClient["interactions"]["create"],
+    },
+    models: {
+      embedContent: async ({ model, contents }) => {
+        const response = await geminiRequest(`/models/${encodeURIComponent(model)}:batchEmbedContents`, {
+          requests: contents.map((text) => ({ model, content: { parts: [{ text }] } })),
+        });
+        if (!response.ok) throw new Error(`Gemini embeddings HTTP ${response.status}: ${(await response.text()).slice(0, 500)}`);
+        return (await response.json()) as EmbeddingResult;
+      },
+    },
+  };
 }
 
 type CitationAnnotation = {
@@ -62,11 +170,6 @@ type ContentBlock = {
   type?: string;
   text?: string;
   annotations?: CitationAnnotation[];
-};
-
-type InteractionStep = {
-  type?: string;
-  content?: ContentBlock[];
 };
 
 export function extractSourcesFromSteps(steps: unknown): ChatSource[] {
@@ -187,6 +290,7 @@ function buildSystemInstruction(scope: ChatScope, workspaceIncluded: boolean, we
       "- Never fabricate experimental numbers, fake citations, fake DOIs, or nonexistent files from the user's workspace.\n" +
       "- Explicitly identify missing evidence whenever a paper claim, metric, baseline, or implementation detail is not supported by the workspace context.\n" +
       "- Distinguish clearly between (a) repository evidence (static code signals and file locators), (b) paper claims (reported text or metrics), (c) live web sources, and (d) general knowledge or reasoning.\n" +
+      "- For questions asking which algorithms, models, or methods a repository uses, inspect the repository algorithm/model terms and source evidence first. List only terms supported by scanned file evidence, cite each with its file:line locator, and distinguish a keyword mention from verified execution or use. If no terms were detected, say the scan did not find enough evidence and name the scan coverage.\n" +
       "- Frame novelty candidates and publication readiness strictly as preliminary assessments that require human review and measured experiments.\n" +
       "- Format responses in clean, well-structured Markdown (headings, concise bullet points, numbered steps, tables, or fenced code blocks with language tags when helpful).\n" +
       "- Be thorough yet concise and directly actionable."

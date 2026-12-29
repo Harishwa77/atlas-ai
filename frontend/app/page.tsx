@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { KnowledgeChatbot } from "@/components/atlas/KnowledgeChatbot";
 import { OverviewTab } from "@/components/atlas/OverviewTab";
+import { fetchGithubSnapshot } from "@/lib/atlas/github-browser";
 import {
   AgentApiTab,
   EvidenceReviewsTab,
@@ -56,6 +57,26 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   }
   const ct = res.headers.get("content-type") || "";
   return (ct.includes("application/json") ? await res.json() : await res.text()) as T;
+}
+
+async function connectGithubRepo(projectId: string, repoUrl: string) {
+  const path = `/api/v1/projects/${projectId}/repo/connect`;
+  try {
+    return await api(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ repo_url: repoUrl }),
+    });
+  } catch (error) {
+    const message = getInitialErrorMessage(error);
+    if (!/outbound HTTPS requests to GitHub|network EACCES|could not reach api\.github\.com/i.test(message)) throw error;
+    const snapshot = await fetchGithubSnapshot(repoUrl);
+    return api(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ repo_url: repoUrl, snapshot }),
+    });
+  }
 }
 
 function getInitialErrorMessage(e: unknown): string {
@@ -282,11 +303,7 @@ export default function Home() {
         }),
       });
       if (repoUrl) {
-        await api(`/api/v1/projects/${p.id}/repo/connect`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ repo_url: repoUrl }),
-        });
+        await connectGithubRepo(p.id, repoUrl);
         await api(`/api/v1/projects/${p.id}/analyze`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -425,11 +442,7 @@ export default function Home() {
   const connectRepo = async (url: string) => {
     if (!selectedId || !url.trim()) return;
     await run(async () => {
-      await api(`/api/v1/projects/${selectedId}/repo/connect`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ repo_url: url }),
-      });
+      await connectGithubRepo(selectedId, url);
       await api(`/api/v1/projects/${selectedId}/analyze`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

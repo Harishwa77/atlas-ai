@@ -163,12 +163,27 @@ async function ShareReportContent({
                   <span>{repo.file_count} files</span>
                   {repo.commit_hash ? <span className="font-mono-data">{repo.commit_hash.slice(0, 10)}</span> : null}
                   <span>{repo.languages.slice(0, 6).join(", ")}</span>
+                  {repo.default_branch ? <span>branch {repo.default_branch}</span> : null}
+                  {typeof repo.stars === "number" ? <span>{repo.stars.toLocaleString()} stars</span> : null}
                 </div>
                 {repo.research_summary ? (
                   <p className="pt-1 text-xs leading-relaxed text-[var(--atlas-ink-secondary)]">
                     {repo.research_summary.slice(0, 400)}
                   </p>
                 ) : null}
+                {repo.technology_stack?.length ? (
+                  <p className="text-xs text-[var(--atlas-ink-secondary)]"><strong>Stack:</strong> {repo.technology_stack.slice(0, 16).join(", ")}</p>
+                ) : null}
+                {repo.top_level_structure?.length ? (
+                  <div className="grid gap-1 sm:grid-cols-2">
+                    {repo.top_level_structure.slice(0, 8).map((item) => (
+                      <div key={item.name} className="rounded border border-[var(--atlas-border)] px-2 py-1 text-[11px] text-[var(--atlas-ink-secondary)]">
+                        <span className="font-mono-data">{item.name}</span> · {item.role} · {item.file_count} files
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+                {repo.scan?.note ? <p className="text-[11px] text-[var(--atlas-ink-muted)]">Scan coverage: {repo.scan.note}</p> : null}
               </div>
             )}
           </div>

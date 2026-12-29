@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { buildDraft, docxDraft, latexDraft, markdownDraft, zipBundle } from "@/lib/atlas/analysis";
-import { analyzeGithubRepo, analyzeZipUpload, chatWithGemini, geminiConfig } from "@/lib/atlas/external";
+import { analyzeGithubRepo, analyzeGithubSnapshot, analyzeZipUpload, chatWithGroq, geminiConfig, groqConfig } from "@/lib/atlas/external";
+import type { GithubRepoSnapshot } from "@/lib/atlas/github-shared";
 import { checkRateLimit, clientRateLimitKey } from "@/lib/atlas/rate-limit";
 import {
   buildChatContext,
@@ -211,6 +212,7 @@ export async function GET(
         project_id: project.id,
         messages: state.chats[project.id] || [],
         gemini: geminiConfig().enabled,
+        groq: groqConfig().enabled,
       });
     }
     if (c === "paper" && d === "draft") {
@@ -450,10 +452,10 @@ export async function POST(
       }
 
       if (c === "repo" && d === "connect") {
-        const body = await readJsonBody<{ repo_url?: string }>(req);
+        const body = await readJsonBody<{ repo_url?: string; snapshot?: GithubRepoSnapshot }>(req);
         const url = (body.repo_url || "").trim();
-        if (!url) return jsonError(400, "repo_url is required");
-        const analysis = await analyzeGithubRepo(url);
+        if (!url && !body.snapshot) return jsonError(400, "repo_url is required");
+        const analysis = body.snapshot ? analyzeGithubSnapshot(body.snapshot) : await analyzeGithubRepo(url);
         project.repo_analysis = analysis;
         project.updated_at = utcNow();
         project.analysis = null;
@@ -605,18 +607,18 @@ async function handleProjectChat(project: ProjectRecord, message: string, useCon
   const state = getState();
   const history = (state.chats[project.id] || []).slice(-12);
   const context = useContext ? buildChatContext(project) : "";
-  const cfg = geminiConfig();
+  const cfg = groqConfig();
   let reply: string;
   let provider: string;
   let sources: { url: string; title?: string }[] | undefined;
 
   if (cfg.enabled) {
-    const res = await chatWithGemini(history, message, context);
+    const res = await chatWithGroq(history, message, context);
     if (!res.ok || !res.reply) {
-      throw new Error(res.ok ? "Gemini returned an empty response." : res.error);
+      throw new Error(res.ok ? "Groq returned an empty response." : res.error);
     }
     reply = res.reply;
-    provider = `Google Gemini (${res.model || cfg.model})`;
+    provider = `Groq (${res.model || cfg.model})`;
     sources = res.sources;
   } else {
     reply = localChatReply(project, message);

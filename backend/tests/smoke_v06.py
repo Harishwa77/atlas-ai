@@ -1,4 +1,4 @@
-"""End-to-end smoke test for ATLAS v0.6.0 API (uses an isolated temporary state file)."""
+"""End-to-end smoke test for the current ATLAS API (uses isolated temporary state)."""
 from __future__ import annotations
 
 import io
@@ -64,7 +64,8 @@ def make_project_zip() -> bytes:
     return buf.getvalue()
 
 
-r = client.get("/api/v1/health"); check("health", r.status_code == 200 and r.json()["version"] == "0.6.0")
+r = client.get("/api/v1/health"); check("health", r.status_code == 200 and r.json()["version"] == app.version)
+check("health alias", client.get("/health").status_code == 200)
 r = client.get("/api/v1/capabilities"); caps = r.json(); check("capabilities", caps["storage"] == "json-file" and "exports" in caps)
 check("discovery card", client.get("/.well-known/agent-card.json").status_code == 200)
 check("agent manifest", client.get("/agent-manifest.json").status_code == 200)

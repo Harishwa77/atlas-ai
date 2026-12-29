@@ -1,4 +1,3 @@
-import { extractText, getDocumentProxy, getMeta } from "unpdf";
 import { extractPdfTextBestEffort } from "./analysis";
 
 export type ExtractedPdf = {
@@ -75,55 +74,8 @@ function inferTitle(metaTitle: string | null | undefined, pageTexts: string[]): 
   return lines[0] || null;
 }
 
-/**
- * High-accuracy per-page PDF extraction powered by `unpdf`, with graceful fallback
- * to pure-Node stream decoding when PDF.js fails on malformed files.
- */
-export async function extractPdfWithUnpdf(content: Buffer): Promise<ExtractedPdf> {
-  try {
-    const uint8 = new Uint8Array(content.buffer, content.byteOffset, content.byteLength);
-    const pdf = await getDocumentProxy(uint8);
-    const { totalPages, text: pagesRaw } = await extractText(pdf, { mergePages: false });
-
-    let metaTitle: string | null = null;
-    try {
-      const meta = await getMeta(pdf);
-      const info = meta?.info as { Title?: unknown } | undefined;
-      if (typeof info?.Title === "string") metaTitle = info.Title;
-    } catch {
-      // Metadata optional
-    }
-
-    const pageTexts = (Array.isArray(pagesRaw) ? pagesRaw : [String(pagesRaw || "")]).map((p) =>
-      String(p || "")
-        .replace(/\u0000/g, "")
-        .replace(/[ \t]{2,}/g, " ")
-        .trim()
-    );
-    const nonEmptyPages = pageTexts.filter((p) => p.length > 0);
-    const fullText = nonEmptyPages.join("\n\n").trim();
-    const sections = detectSectionsByPage(pageTexts);
-    const identifiers = extractIdentifiers(fullText, content.subarray(0, 60_000).toString("latin1"));
-    const suggestedTitle = inferTitle(metaTitle, pageTexts);
-    const scannedOrImageOnly = fullText.length < 100;
-
-    return {
-      text: fullText,
-      page_texts: pageTexts,
-      sections,
-      total_pages: totalPages || Math.max(1, pageTexts.length),
-      extracted_pages: nonEmptyPages.length,
-      char_count: fullText.length,
-      engine: "unpdf",
-      scanned_or_image_only: scannedOrImageOnly,
-      suggested_title: suggestedTitle,
-      identifiers,
-    };
-  } catch {
-    const fallback = extractPdfTextBestEffort(content);
-    return {
-      ...fallback,
-      suggested_title: fallback.suggested_title || null,
-    };
-  }
+/** Extract PDF text with the local Node stream parser; scanned PDFs need OCR. */
+export async function extractPdfLocal(content: Buffer): Promise<ExtractedPdf> {
+  const extracted = extractPdfTextBestEffort(content);
+  return { ...extracted, suggested_title: extracted.suggested_title || null };
 }

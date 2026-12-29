@@ -1,6 +1,8 @@
 import path from "node:path";
 import type { ChatEntry, Evidence, LiteratureCheck, LiteratureWork, NewsItem, RepoAnalysis } from "./types";
-import { generateKnowledgeReply, getKnowledgeModel, isGeminiEnabled } from "./gemini";
+import type { GithubRepoSnapshot } from "./github-shared";
+import { getKnowledgeModel, isGeminiEnabled } from "./gemini";
+import { generateGroqReply, getGroqModel, isGroqEnabled } from "./groq";
 import { readZipBuffer } from "./zip";
 
 const UA = "ATLAS Research Assistant/0.7 (mailto:atlas@example.org)";
@@ -23,7 +25,10 @@ const REPO_KEYWORDS: Record<string, string[]> = {
     "bert", "roberta", "t5", "gpt", "llama", "mistral", "gemini", "diffusion", "vae", "gan", "autoencoder",
     "xgboost", "lightgbm", "catboost", "random forest", "svm", "rag", "bm25", "lora", "qlora", "peft",
     "ppo", "dqn", "sac", "mamba", "pinn", "kalman", "arima", "hnsw", "retriever", "reranker", "agent",
-    "llm", "embedding", "encoder", "decoder",
+    "llm", "embedding", "encoder", "decoder", "adam", "adamw", "sgd", "rmsprop", "knn", "k-nearest neighbors",
+    "logistic regression", "linear regression", "decision tree", "naive bayes", "k-means", "dbscan", "pca", "umap",
+    "yolo", "u-net", "unet", "mask r-cnn", "faster r-cnn", "efficientnet", "densenet", "mobilenet", "inception",
+    "deep learning", "machine learning", "gradient boosting", "xavier initialization", "beam search", "monte carlo",
   ],
   datasets: [
     "cora", "citeseer", "pubmed", "ogbn", "ogbl", "mnist", "cifar", "imagenet", "coco", "ade20k",
@@ -78,6 +83,42 @@ async function fetchJson<T>(url: string, timeoutMs = 10000, headers?: HeadersIni
   } catch {
     return null;
   }
+}
+
+async function fetchGithubRepositoryMeta<T>(url: string, timeoutMs: number, headers: HeadersInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+  } catch (error) {
+    const causeCode = (error as Error & { cause?: { code?: string } })?.cause?.code;
+    if (causeCode === "EACCES" || causeCode === "EPERM") {
+      throw new Error("This app server is blocked from making outbound HTTPS requests to GitHub (network EACCES). GitHub URL analysis cannot work in this runtime; download the repository ZIP and use Upload ZIP, or run ATLAS in an environment that permits HTTPS access to api.github.com.");
+    }
+    const reason = error instanceof Error && error.name === "TimeoutError"
+      ? "the request timed out"
+      : "the server could not reach api.github.com";
+    throw new Error(`GitHub repository lookup failed because ${reason}. Check your network and try again.`);
+  }
+
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null) as { message?: string } | null;
+    const message = (payload?.message || "").toLowerCase();
+    if (response.status === 404) {
+      throw new Error("GitHub returned 404. Check the owner/repository spelling and make sure the repository is public.");
+    }
+    if (response.status === 403 && (response.headers.get("x-ratelimit-remaining") === "0" || /rate limit/.test(message))) {
+      throw new Error("GitHub API rate limit reached. Wait and retry, or add a GitHub personal access token as GITHUB_TOKEN in frontend/.env.");
+    }
+    if (response.status === 401) {
+      throw new Error("GitHub rejected the configured GITHUB_TOKEN. Remove it or replace it with a valid token, then restart the frontend.");
+    }
+    if (response.status === 403) {
+      throw new Error("GitHub denied the repository lookup (403). Check repository visibility and any organization access restrictions.");
+    }
+    throw new Error(`GitHub repository lookup failed with HTTP ${response.status}${payload?.message ? `: ${payload.message}` : "."}`);
+  }
+
+  return await response.json() as T;
 }
 
 async function fetchText(url: string, timeoutMs = 12000, headers?: HeadersInit): Promise<string | null> {
@@ -374,25 +415,133 @@ function escapeRx(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function analyzeTextBlobs(relFiles: string[], textBlobs: [string, string][], urlLabel: string, commitHash: string | null): RepoAnalysis {
-  const readmeText =
-    textBlobs.find(([rel]) => path.basename(rel).toLowerCase().startsWith("readme"))?.[1] || "";
+const REPO_TEXT_FILE_LIMIT = 80;
+const REPO_FILE_BYTES_LIMIT = 120_000;
+const REPO_TOTAL_TEXT_BYTES_LIMIT = 8_000_000;
+
+function repoPriorityScore(filePath: string): number {
+  const base = path.basename(filePath).toLowerCase();
+  const low = filePath.toLowerCase();
+  if (base.startsWith("readme")) return 0;
+  if (/(requirements|pyproject\.toml|package\.json|cargo\.toml|go\.mod|dockerfile|makefile)/.test(base)) return 1;
+  if (/(train|eval|evaluate|benchmark|experiment|metric)/.test(low)) return 2;
+  if (/(model|arch|network|agent|pipeline|retrieval|rag)/.test(low)) return 3;
+  if (/^(src|app|lib|backend|frontend)\//.test(low)) return 4;
+  if (/(test|tests\/|spec)/.test(low)) return 5;
+  if (low.endsWith(".ipynb")) return 6;
+  return 7;
+}
+
+function summarizeReadme(readmeText: string): { summary: string; sections: string[] } {
+  const sections: string[] = [];
   const summaryLines: string[] = [];
   let inCode = false;
-  for (const rawLine of readmeText.split(/\r?\n/)) {
-    let line = rawLine.trim();
+  let startedProse = false;
+  for (const raw of readmeText.split(/\r?\n/)) {
+    let line = raw.trim();
     if (line.startsWith("```")) {
       inCode = !inCode;
       continue;
     }
-    if (inCode || !line || line.startsWith("!") || line.startsWith("<") || line.startsWith("---") || line.startsWith("===") || line.startsWith("|")) {
+    if (inCode || !line || line.startsWith("<!--") || line.startsWith("<img") || line.startsWith("![")) continue;
+    const heading = line.match(/^#{1,4}\s+(.+)$/);
+    if (heading) {
+      const label = heading[1].replace(/[`*_]/g, "").trim();
+      if (label && sections.length < 12) sections.push(label.slice(0, 100));
+      if (summaryLines.length > 0 && sections.length > 1) continue;
       continue;
     }
-    line = line.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[`*_#>]+/g, "").trim();
-    if (line.length > 25) summaryLines.push(line);
-    if (summaryLines.length >= 8) break;
+    line = line
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/<https?:\/\/[^>]+>/g, "")
+      .replace(/[`*_#>]+/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!line || line.startsWith("|")) continue;
+    if (!startedProse && (line.startsWith("-") || line.startsWith("*") || /^\d+[.)]/.test(line))) continue;
+    startedProse = true;
+    summaryLines.push(line);
+    if (summaryLines.join(" ").length >= 900) break;
   }
-  const researchSummary = summaryLines.join(" ").slice(0, 1400);
+  return { summary: summaryLines.join(" ").slice(0, 1000), sections };
+}
+
+function topLevelRole(name: string): string {
+  const low = name.toLowerCase();
+  if (/^(src|app|frontend|web|ui|client)$/.test(low)) return "Application code";
+  if (/^(backend|server|api|services)$/.test(low)) return "Backend and services";
+  if (/^(ml|model|models|training|experiments)$/.test(low)) return "Models and experiments";
+  if (/^(data|dataset|datasets|assets)$/.test(low)) return "Data and assets";
+  if (/^(test|tests|spec|specs)$/.test(low)) return "Tests";
+  if (/^(doc|docs|documentation)$/.test(low)) return "Documentation";
+  if (/^(script|scripts|tools)$/.test(low)) return "Developer tooling";
+  if (/^(config|configs|infra|infrastructure|deploy)$/.test(low)) return "Configuration and deployment";
+  return "Project files";
+}
+
+function inferTechStack(textBlobs: [string, string][], languages: string[]): string[] {
+  const out = new Set<string>();
+  for (const language of languages) {
+    const normalized = language.toLowerCase();
+    if (normalized === "py") out.add("Python");
+    else if (normalized === "ts" || normalized === "tsx") out.add("TypeScript");
+    else if (normalized === "js" || normalized === "jsx") out.add("JavaScript");
+    else if (normalized === "ipynb") out.add("Jupyter notebooks");
+    else if (normalized) out.add(language.toUpperCase());
+  }
+  const addPackageNames = (raw: string) => {
+    try {
+      const parsed = JSON.parse(raw) as { dependencies?: Record<string, unknown>; devDependencies?: Record<string, unknown> };
+      for (const name of [...Object.keys(parsed.dependencies || {}), ...Object.keys(parsed.devDependencies || {})]) {
+        out.add(name);
+      }
+    } catch {
+      // Non-JSON files are parsed with the simple dependency-line fallback below.
+    }
+  };
+  for (const [rel, text] of textBlobs) {
+    const base = path.basename(rel).toLowerCase();
+    if (base === "package.json") addPackageNames(text);
+    if (base === "requirements.txt") {
+      for (const line of text.split(/\r?\n/)) {
+        const match = line.match(/^\s*([A-Za-z0-9_.-]+)(?=$|\s*(?:[<=>~!;\[]))/);
+        if (match && !line.trim().startsWith("#") && !line.trim().startsWith("-")) out.add(match[1]);
+      }
+    }
+    if (base === "pyproject.toml") {
+      const dependencyBlocks = text.matchAll(/(?:^|\n)\s*(?:dependencies|requires)\s*=\s*\[([\s\S]*?)\]/g);
+      for (const block of dependencyBlocks) {
+        for (const match of block[1].matchAll(/["']([A-Za-z0-9_.-]+)(?:[<=>~!;\[]|["'])/g)) out.add(match[1]);
+      }
+    }
+    if (base === "cargo.toml") {
+      let inDependencies = false;
+      for (const line of text.split(/\r?\n/)) {
+        const header = line.match(/^\s*\[([^\]]+)\]/);
+        if (header) {
+          inDependencies = /^(?:dev-|build-)?dependencies(?:\.|$)/.test(header[1]);
+          continue;
+        }
+        const match = inDependencies ? line.match(/^\s*([A-Za-z0-9_-]+)\s*=/) : null;
+        if (match) out.add(match[1]);
+      }
+    }
+  }
+  return Array.from(out).slice(0, 32);
+}
+
+function analyzeTextBlobs(
+  relFiles: string[],
+  textBlobs: [string, string][],
+  urlLabel: string,
+  meta: { description?: string; default_branch?: string; topics?: string[]; stargazers_count?: number; pushed_at?: string; license?: { spdx_id?: string; name?: string } | null },
+  git: { commitHash: string | null; treeSha: string | null; treeComplete: boolean },
+  scan: { candidates: number; filesRead: number; bytesRead: number; limit: number }
+): RepoAnalysis {
+  const readmeText =
+    textBlobs.find(([rel]) => path.basename(rel).toLowerCase().startsWith("readme"))?.[1] || "";
+  const readme = summarizeReadme(readmeText);
 
   const joined = textBlobs.map(([, t]) => t.toLowerCase()).join("\n");
   const detected: Record<string, string[]> = {};
@@ -402,15 +551,27 @@ function analyzeTextBlobs(relFiles: string[], textBlobs: [string, string][], url
 
   const lowerFiles = relFiles.map((f) => f.toLowerCase());
   const hasName = (...names: string[]) => lowerFiles.some((f) => names.some((n) => f.includes(n)));
+  const hasPathPart = (...names: string[]) => lowerFiles.some((f) => names.some((n) => new RegExp(`(^|/)${escapeRx(n)}(/|$)`).test(f)));
+  const hasSource = relFiles.some((f) => /\.(py|ts|tsx|js|jsx|rs|go|java|c|cc|cpp|h|hpp|sql|sh)$/i.test(f));
+  const fileText = textBlobs.map(([, text]) => text).join("\n");
 
   const evidence: Evidence[] = [];
+  const sourceDeclaration = /^(?:export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|interface|type)\s+|(?:async\s+)?(?:def|class)\s+|(?:app|router)\.(?:get|post|put|patch|delete)\s*\()/;
   for (const [rel, text] of textBlobs) {
+    const lines = text.split(/\r?\n/);
+    let declarations = 0;
+    for (let i = 0; i < lines.length && declarations < 2 && evidence.length < 120; i++) {
+      const line = lines[i].trim();
+      if (sourceDeclaration.test(line) && line.length > 12) {
+        evidence.push({ kind: "code_ref", locator: `${rel}:${i + 1}`, snippet: line.slice(0, 240), label: "architecture:declaration" });
+        declarations++;
+      }
+    }
     const lower = text.toLowerCase();
     for (const [kind, kws] of Object.entries(REPO_KEYWORDS)) {
       for (const kw of kws) {
         const rx = new RegExp(`\\b${escapeRx(kw)}\\b`);
         if (rx.test(lower)) {
-          const lines = text.split(/\r?\n/);
           for (let i = 0; i < lines.length; i++) {
             if (rx.test(lines[i].toLowerCase())) {
               evidence.push({
@@ -422,38 +583,157 @@ function analyzeTextBlobs(relFiles: string[], textBlobs: [string, string][], url
               break;
             }
           }
-          if (evidence.length > 80) break;
+          if (evidence.length >= 120) break;
         }
       }
-      if (evidence.length > 80) break;
+      if (evidence.length >= 120) break;
     }
-    if (evidence.length > 80) break;
+    if (evidence.length >= 120) break;
   }
 
-  const langs = Array.from(
-    new Set(relFiles.map((f) => path.extname(f).replace(/^\./, "")).filter(Boolean))
-  ).sort();
+  const extensionCounts: Record<string, number> = {};
+  const topCounts = new Map<string, number>();
+  const entrypoints = new Set<string>();
+  const keyFiles: string[] = [];
+  for (const rel of relFiles) {
+    const ext = path.extname(rel).replace(/^\./, "").toLowerCase() || "(no extension)";
+    extensionCounts[ext] = (extensionCounts[ext] || 0) + 1;
+    const first = rel.includes("/") ? rel.split("/")[0] : "(root files)";
+    topCounts.set(first, (topCounts.get(first) || 0) + 1);
+    const base = path.basename(rel).toLowerCase();
+    if (/^(main|app|index|server|cli|__main__|train|evaluate|eval|run)(\.[^.]+)?$/.test(base)) entrypoints.add(rel);
+    if (/^(readme|package\.json|pyproject\.toml|requirements\.txt|cargo\.toml|go\.mod|dockerfile|makefile|justfile)/i.test(base)) {
+      keyFiles.push(rel);
+    }
+  }
+  const langs = Object.keys(extensionCounts).filter((ext) => ext !== "(no extension)").sort();
+  const technologyStack = inferTechStack(textBlobs, langs);
+  const topLevelStructure = Array.from(topCounts, ([name, file_count]) => ({
+    name,
+    file_count,
+    role: topLevelRole(name),
+  })).sort((a, b) => b.file_count - a.file_count).slice(0, 16);
+  const signals = {
+    has_readme: hasName("readme"),
+    has_tests: hasPathPart("test", "tests", "spec", "specs") || lowerFiles.some((f) => /\.(test|spec)\.[^.]+$/.test(f)),
+    has_training_script: lowerFiles.some((f) => /(^|\/)(train|training|experiment)(\/|[^/]*$)/.test(f)),
+    has_eval_script: lowerFiles.some((f) => /(^|\/)(eval|evaluate|evaluation|benchmark|validation)(\/|[^/]*$)/.test(f)),
+    has_docker: hasName("dockerfile", "docker-compose"),
+    has_notebook: relFiles.some((f) => f.toLowerCase().endsWith(".ipynb")),
+    has_requirements: hasName("requirements.txt", "pyproject.toml", "package.json", "cargo.toml", "go.mod"),
+    has_docs: hasPathPart("docs", "documentation"),
+    has_ci: hasName(".github/workflows/", ".gitlab-ci", "azure-pipelines", "jenkinsfile"),
+    has_license: hasName("license"),
+    has_source: hasSource,
+    has_data_files: hasPathPart("data", "dataset", "datasets"),
+    has_api_or_service_code: /(?:@app\.(?:get|post|put|delete)|router\.(?:get|post)|fastapi|express\(|createServer\()/i.test(fileText),
+  };
+  const inferredCapabilities: string[] = [];
+  if (signals.has_training_script) inferredCapabilities.push("Training or experiment-related files are present; their execution was not tested.");
+  if (signals.has_eval_script) inferredCapabilities.push("Evaluation or benchmark-related files are present; reported results were not reproduced.");
+  if (signals.has_tests) inferredCapabilities.push("Test files are present; test suites were not executed.");
+  if (signals.has_ci) inferredCapabilities.push("Continuous-integration configuration is present.");
+  if (signals.has_docker) inferredCapabilities.push("Container or Docker configuration is present.");
+  if (signals.has_api_or_service_code) inferredCapabilities.push("API or service patterns were found in scanned source files.");
+  if (detected.models?.length) inferredCapabilities.push(`Model or method terms mentioned in scanned files: ${detected.models.slice(0, 8).join(", ")}.`);
+  if (detected.datasets?.length) inferredCapabilities.push(`Dataset terms mentioned in scanned files: ${detected.datasets.slice(0, 8).join(", ")}.`);
+  if (detected.metrics?.length) inferredCapabilities.push(`Metric terms mentioned in scanned files: ${detected.metrics.slice(0, 8).join(", ")}.`);
+  const directorySummary = topLevelStructure.slice(0, 6).map((item) => `${item.name} (${item.file_count})`).join(", ");
+  const researchSummary = [meta.description, readme.summary, directorySummary ? `Main areas: ${directorySummary}.` : ""]
+    .filter((part, index, all) => Boolean(part) && all.indexOf(part) === index)
+    .join(" ")
+    .slice(0, 1800);
+  const scanLimited = scan.filesRead < scan.candidates || scan.candidates > scan.limit;
+  const scanNote = scanLimited
+    ? `Read ${scan.filesRead} of ${scan.candidates} eligible text files (analysis cap ${scan.limit}); some repository details may be missing.`
+    : `Read ${scan.filesRead} eligible text files.`;
 
   return {
     repo_url: urlLabel,
-    commit_hash: commitHash,
+    commit_hash: git.commitHash,
+    tree_sha: git.treeSha,
+    default_branch: meta.default_branch,
+    description: meta.description,
+    topics: meta.topics || [],
+    stars: meta.stargazers_count,
+    pushed_at: meta.pushed_at || null,
+    license: meta.license?.spdx_id && meta.license.spdx_id !== "NOASSERTION" ? meta.license.spdx_id : meta.license?.name || null,
     file_count: relFiles.length,
+    scan: {
+      tree_complete: git.treeComplete,
+      text_candidate_count: scan.candidates,
+      files_read: scan.filesRead,
+      bytes_read: scan.bytesRead,
+      file_limit: scan.limit,
+      note: git.treeComplete ? scanNote : `${scanNote} GitHub marked the recursive file tree as truncated.`,
+    },
     files_sample: relFiles.slice(0, 120),
+    files_by_extension: extensionCounts,
+    top_level_structure: topLevelStructure,
+    entrypoints: Array.from(entrypoints).slice(0, 30),
+    key_files: keyFiles.sort((a, b) => repoPriorityScore(a) - repoPriorityScore(b)).slice(0, 40),
+    technology_stack: technologyStack,
+    readme_sections: readme.sections,
+    inferred_capabilities: inferredCapabilities,
     research_summary: researchSummary,
     languages: langs,
-    signals: {
-      has_readme: hasName("readme"),
-      has_tests: hasName("test", "tests/"),
-      has_training_script: hasName("train"),
-      has_eval_script: hasName("eval", "evaluate", "validation"),
-      has_docker: hasName("dockerfile", "docker-compose"),
-      has_notebook: relFiles.some((f) => f.endsWith(".ipynb")),
-      has_requirements: hasName("requirements.txt", "pyproject.toml", "package.json"),
-    },
+    signals,
     detected,
     evidence,
-    analysis_note: "Heuristic static analysis (no untrusted code executed).",
+    analysis_note: "Static source review only: repository code was not executed. Feature and capability labels are file/keyword evidence hints and need human verification.",
   };
+}
+
+/** Analyze a bounded GitHub snapshot fetched by the user's browser when server egress is unavailable. */
+export function analyzeGithubSnapshot(snapshot: GithubRepoSnapshot): RepoAnalysis {
+  if (!snapshot || !Array.isArray(snapshot.paths) || !Array.isArray(snapshot.files) || !snapshot.meta) {
+    throw new Error("Invalid browser-fetched GitHub repository snapshot.");
+  }
+  if (snapshot.paths.length > 150_000 || snapshot.files.length > 40) {
+    throw new Error("GitHub snapshot exceeds the supported file count.");
+  }
+  const paths = snapshot.paths.filter((item): item is string =>
+    typeof item === "string" && item.length > 0 && item.length <= 1000 && !item.startsWith("/") && !item.split("/").includes("..")
+  );
+  const pathSet = new Set(paths);
+  const allCandidates = paths.filter((p) => {
+    const ext = path.extname(p).toLowerCase();
+    const base = path.basename(p).toLowerCase();
+    return TEXT_EXTS.has(ext) || base === "readme" || base === "dockerfile";
+  });
+  const textBlobs: [string, string][] = [];
+  let bytesRead = 0;
+  for (const file of snapshot.files) {
+    if (!Array.isArray(file) || typeof file[0] !== "string" || typeof file[1] !== "string" || !pathSet.has(file[0])) continue;
+    if (textBlobs.length >= 40) break;
+    const text = file[1].slice(0, REPO_FILE_BYTES_LIMIT);
+    const bytes = Buffer.byteLength(text, "utf8");
+    if (bytesRead + bytes > REPO_TOTAL_TEXT_BYTES_LIMIT) continue;
+    textBlobs.push([file[0], text]);
+    bytesRead += bytes;
+  }
+  return analyzeTextBlobs(
+    paths,
+    textBlobs,
+    snapshot.repo_url,
+    snapshot.meta,
+    { commitHash: snapshot.commit_sha, treeSha: snapshot.tree_sha, treeComplete: snapshot.tree_complete },
+    { candidates: Math.max(allCandidates.length, snapshot.text_candidate_count || 0), filesRead: textBlobs.length, bytesRead, limit: 40 }
+  );
+}
+
+async function mapWithConcurrency<T, R>(items: T[], limit: number, task: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (true) {
+      const index = next++;
+      if (index >= items.length) return;
+      results[index] = await task(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+  return results;
 }
 
 /** Static analysis of a public GitHub repository via GitHub REST API (no git binary required). */
@@ -483,76 +763,82 @@ export async function analyzeGithubRepo(repoUrl: string, options?: { skipCache?:
   }
 
   const ghHeaders = githubHeaders();
-  const meta = await fetchJson<{ default_branch?: string; description?: string; html_url?: string }>(
+  const meta = await fetchGithubRepositoryMeta<{
+    default_branch?: string;
+    description?: string;
+    html_url?: string;
+    topics?: string[];
+    stargazers_count?: number;
+    pushed_at?: string;
+    license?: { spdx_id?: string; name?: string } | null;
+  }>(
     `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
     12000,
     ghHeaders
   );
-  if (!meta) {
-    throw new Error("Could not fetch GitHub repository metadata (ensure the repo is public and rate limits allow access)");
-  }
   const branch = meta.default_branch || "main";
-  const tree = await fetchJson<{ sha?: string; tree?: { path: string; type: string; size?: number }[] }>(
+  const tree = await fetchJson<{ sha?: string; truncated?: boolean; tree?: { path: string; type: string; size?: number }[] }>(
     `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
     15000,
     ghHeaders
   );
+  if (!tree?.tree) {
+    throw new Error("GitHub returned no repository tree. Check that the repository is public and the API rate limit has not been reached.");
+  }
   const relFiles = (tree?.tree || [])
     .filter((entry) => entry.type === "blob")
     .map((entry) => entry.path)
     .filter((p) => !p.split("/").some((seg) => SKIP_DIRS.has(seg)));
 
-  const priorityScore = (p: string): number => {
-    const base = path.basename(p).toLowerCase();
-    const low = p.toLowerCase();
-    if (base.startsWith("readme")) return 0;
-    if (/(requirements|pyproject\.toml|package\.json|cargo\.toml|go\.mod|dockerfile)/.test(base)) return 1;
-    if (/(train|eval|evaluate|benchmark|experiment|metric)/.test(low)) return 2;
-    if (/(model|arch|network|agent|pipeline|retrieval|rag)/.test(low)) return 3;
-    if (/^(src|app|lib)\//.test(low)) return 4;
-    if (/(test|tests\/)/.test(low)) return 5;
-    if (low.endsWith(".ipynb")) return 6;
-    return 7;
-  };
-
-  const candidates = relFiles
+  const allCandidates = relFiles
     .filter((p) => {
       const ext = path.extname(p).toLowerCase();
       const base = path.basename(p).toLowerCase();
       return TEXT_EXTS.has(ext) || base === "readme" || base === "dockerfile";
     })
     .sort((a, b) => {
-      const sa = priorityScore(a);
-      const sb = priorityScore(b);
+      const sa = repoPriorityScore(a);
+      const sb = repoPriorityScore(b);
       if (sa !== sb) return sa - sb;
       return a.length - b.length;
-    })
-    .slice(0, 60);
+    });
+  const candidates = allCandidates.slice(0, REPO_TEXT_FILE_LIMIT);
 
   const rawHeaders: Record<string, string> = { "User-Agent": UA };
   if (process.env.GITHUB_TOKEN) {
     rawHeaders.Authorization = `Bearer ${process.env.GITHUB_TOKEN.trim()}`;
   }
 
-  const textBlobs: [string, string][] = [];
-  const fetched = await Promise.allSettled(
-    candidates.map(async (rel) => {
+  const fetched = await mapWithConcurrency(candidates, 12, async (rel) => {
       const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(branch)}/${rel
         .split("/")
         .map(encodeURIComponent)
         .join("/")}`;
-      const txt = await fetchText(rawUrl, 8000, rawHeaders);
-      return txt ? ([rel, txt.slice(0, 120000)] as [string, string]) : null;
-    })
+      const txt = await fetchText(rawUrl, 7000, rawHeaders);
+      return txt ? ([rel, txt.slice(0, REPO_FILE_BYTES_LIMIT)] as [string, string]) : null;
+    });
+  const textBlobs: [string, string][] = [];
+  let bytesRead = 0;
+  for (const entry of fetched) {
+    if (!entry) continue;
+    const bytes = Buffer.byteLength(entry[1], "utf8");
+    if (bytesRead + bytes > REPO_TOTAL_TEXT_BYTES_LIMIT) continue;
+    textBlobs.push(entry);
+    bytesRead += bytes;
+  }
+  const commit = await fetchJson<{ sha?: string }>(
+    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(branch)}`,
+    10000,
+    ghHeaders
   );
-  for (const r of fetched) {
-    if (r.status === "fulfilled" && r.value) textBlobs.push(r.value);
-  }
-  if (textBlobs.length === 0 && meta.description) {
-    textBlobs.push(["README.md", meta.description]);
-  }
-
-  const analysis = analyzeTextBlobs(relFiles, textBlobs, meta.html_url || repoUrl, tree?.sha || null);
+  const analysis = analyzeTextBlobs(
+    relFiles,
+    textBlobs,
+    meta.html_url || repoUrl,
+    { ...meta, default_branch: branch },
+    { commitHash: commit?.sha || null, treeSha: tree.sha || null, treeComplete: tree.truncated !== true },
+    { candidates: allCandidates.length, filesRead: textBlobs.length, bytesRead, limit: REPO_TEXT_FILE_LIMIT }
+  );
   cache.set(cacheKey, { at: Date.now(), data: analysis });
   return analysis;
 }
@@ -564,16 +850,32 @@ export function analyzeZipUpload(content: Buffer, filename = "project.zip"): Rep
     .map((e) => e.name)
     .filter((p) => !p.split("/").some((seg) => SKIP_DIRS.has(seg)));
   const relSet = new Set(relFiles);
-  const textBlobs: [string, string][] = [];
+  const textCandidates: [string, string][] = [];
   for (const e of entries) {
     if (!relSet.has(e.name)) continue;
     const ext = path.extname(e.name).toLowerCase();
     const base = path.basename(e.name).toLowerCase();
     if (TEXT_EXTS.has(ext) || base === "readme" || base === "dockerfile") {
-      textBlobs.push([e.name, e.data.subarray(0, 200000).toString("utf8")]);
+      textCandidates.push([e.name, e.data.subarray(0, REPO_FILE_BYTES_LIMIT).toString("utf8")]);
     }
   }
-  return analyzeTextBlobs(relFiles, textBlobs, `zip:${filename}`, null);
+  textCandidates.sort((a, b) => repoPriorityScore(a[0]) - repoPriorityScore(b[0]));
+  const textBlobs: [string, string][] = [];
+  let bytesRead = 0;
+  for (const candidate of textCandidates.slice(0, REPO_TEXT_FILE_LIMIT)) {
+    const bytes = Buffer.byteLength(candidate[1], "utf8");
+    if (bytesRead + bytes > REPO_TOTAL_TEXT_BYTES_LIMIT) continue;
+    textBlobs.push(candidate);
+    bytesRead += bytes;
+  }
+  return analyzeTextBlobs(
+    relFiles,
+    textBlobs,
+    `zip:${filename}`,
+    { description: undefined, default_branch: "ZIP upload" },
+    { commitHash: null, treeSha: null, treeComplete: true },
+    { candidates: textCandidates.length, filesRead: textBlobs.length, bytesRead, limit: REPO_TEXT_FILE_LIMIT }
+  );
 }
 
 export function llmConfig() {
@@ -681,18 +983,21 @@ export function geminiConfig() {
   };
 }
 
-export async function chatWithGemini(history: ChatEntry[], userMessage: string, context = "") {
-  const res = await generateKnowledgeReply({
+export async function chatWithGroq(history: ChatEntry[], userMessage: string, context = "") {
+  const res = await generateGroqReply({
     history,
     message: userMessage,
     context,
     scope: "project",
     workspaceIncluded: Boolean(context.trim()),
     webSearch: true,
-    thinkingLevel: "medium",
   });
-  if (res.ok) {
+  if (res.ok === true) {
     return { ok: true as const, reply: res.reply, model: res.model, sources: res.sources };
   }
   return { ok: false as const, error: res.error };
+}
+
+export function groqConfig() {
+  return { enabled: isGroqEnabled(), model: getGroqModel() };
 }

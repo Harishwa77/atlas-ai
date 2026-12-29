@@ -37,6 +37,7 @@ Current recorded live URL: https://school-measurements-ins-advertisement.tryclou
 - `ATLAS_API_TOKEN`: set a strong token; clients pass `x-api-key: <token>`. Health, capabilities, discovery surfaces and `/api/v1/shares/{id}` remain public for judges/agents.
 - `ATLAS_DATABASE_URL`: PostgreSQL DSN (e.g. `postgresql+psycopg://user:pass@host:5432/atlas`). `storage.py` creates `atlas_state` automatically and falls back to `data/atlas_state.json` if unavailable.
 - `ATLAS_LLM_BASE_URL` / `ATLAS_LLM_API_KEY` / `ATLAS_LLM_MODEL`: OpenAI-compatible endpoint for structured extraction/comparison. Unverifiable LLM quotes and numeric values are discarded.
+- `GROQ_API_KEY` / `GROQ_MODEL`: Groq-backed chatbot. The default model is `openai/gpt-oss-20b`, which supports Groq browser search.
 
 ## Agent interoperability
 - `GET /.well-known/agent-card.json` — A2A-style agent card (uses forwarded host/proto behind proxy).

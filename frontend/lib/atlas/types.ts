@@ -53,8 +53,30 @@ export type PaperRecord = {
 export type RepoAnalysis = {
   repo_url: string;
   commit_hash?: string | null;
+  tree_sha?: string | null;
+  default_branch?: string;
+  description?: string;
+  topics?: string[];
+  stars?: number;
+  pushed_at?: string | null;
+  license?: string | null;
   file_count: number;
+  scan?: {
+    tree_complete: boolean;
+    text_candidate_count: number;
+    files_read: number;
+    bytes_read: number;
+    file_limit: number;
+    note?: string;
+  };
   files_sample?: string[];
+  files_by_extension?: Record<string, number>;
+  top_level_structure?: { name: string; file_count: number; role: string }[];
+  entrypoints?: string[];
+  key_files?: string[];
+  technology_stack?: string[];
+  readme_sections?: string[];
+  inferred_capabilities?: string[];
   research_summary?: string;
   languages: string[];
   signals: Record<string, boolean>;

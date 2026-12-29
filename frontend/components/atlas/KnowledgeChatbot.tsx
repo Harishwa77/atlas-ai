@@ -132,8 +132,8 @@ export function KnowledgeChatbot({
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>("medium");
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState("");
-  const [modelName, setModelName] = useState("gemini-helium");
-  const [geminiEnabled, setGeminiEnabled] = useState(true);
+  const [modelName, setModelName] = useState("openai/gpt-oss-20b");
+  const [chatEnabled, setChatEnabled] = useState(true);
   const [workspaceAuthorized, setWorkspaceAuthorized] = useState(true);
   const [authRequired, setAuthRequired] = useState(false);
   const [knowledgeSummary, setKnowledgeSummary] = useState<KnowledgeSummary | null>(null);
@@ -195,7 +195,7 @@ export function KnowledgeChatbot({
           messages?: ChatMessage[];
         };
         if (!active) return;
-        setGeminiEnabled(Boolean(data.enabled));
+        setChatEnabled(Boolean(data.enabled));
         if (data.model) setModelName(data.model);
         setAuthRequired(Boolean(data.authRequired));
         setWorkspaceAuthorized(Boolean(data.workspaceAuthorized));
@@ -268,6 +268,12 @@ export function KnowledgeChatbot({
     setError("");
     if (!overrideText) setInput("");
 
+    const requestThreadId = activeThreadIdRef.current || makeThreadId();
+    if (!activeThreadIdRef.current) {
+      activeThreadIdRef.current = requestThreadId;
+      setActiveThreadId(requestThreadId);
+    }
+
     const now = new Date().toISOString();
     const historySnapshot = messages.slice(-14).map((m) => ({
       role: m.role,
@@ -288,12 +294,6 @@ export function KnowledgeChatbot({
       scope: effectiveScope,
       created_at: now,
     };
-
-    if (!activeThreadIdRef.current) {
-      const freshId = makeThreadId();
-      activeThreadIdRef.current = freshId;
-      setActiveThreadId(freshId);
-    }
 
     setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
     setStreaming(true);
@@ -337,6 +337,7 @@ export function KnowledgeChatbot({
       let streamError = "";
 
       const updateLastAssistant = (updater: (msg: ChatMessage) => ChatMessage) => {
+        if (activeThreadIdRef.current !== requestThreadId) return;
         setMessages((prev) => {
           if (prev.length === 0) return prev;
           const copy = [...prev];
@@ -348,60 +349,60 @@ export function KnowledgeChatbot({
         });
       };
 
+      const processFrame = (frame: string) => {
+        let eventName = "message";
+        const dataLines: string[] = [];
+        for (const line of frame.split("\n")) {
+          if (line.startsWith("event:")) eventName = line.slice(6).trim();
+          else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+        }
+        if (dataLines.length === 0 || activeThreadIdRef.current !== requestThreadId) return;
+        let payload: Record<string, unknown>;
+        try {
+          payload = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+
+        if (eventName === "meta") {
+          if (typeof payload.model === "string") setModelName(payload.model);
+          if (typeof payload.workspaceIncluded === "boolean" && !payload.workspaceIncluded && effectiveScope !== "general" && authRequired) {
+            setWorkspaceAuthorized(false);
+          }
+          if (payload.knowledgeSummary && typeof payload.knowledgeSummary === "object") {
+            setKnowledgeSummary(payload.knowledgeSummary as KnowledgeSummary);
+          }
+        } else if (eventName === "delta" && typeof payload.text === "string") {
+          updateLastAssistant((m) => ({ ...m, content: m.content + payload.text as string }));
+        } else if (eventName === "sources" && Array.isArray(payload.sources)) {
+          updateLastAssistant((m) => ({ ...m, sources: payload.sources as ChatSource[] }));
+        } else if (eventName === "done") {
+          const doneModel = typeof payload.model === "string" ? payload.model : modelName;
+          const doneSources = Array.isArray(payload.sources) ? (payload.sources as ChatSource[]) : undefined;
+          updateLastAssistant((m) => ({
+            ...m,
+            provider: `ATLAS Knowledge (${doneModel})`,
+            sources: doneSources && doneSources.length > 0 ? doneSources : m.sources,
+          }));
+        } else if (eventName === "error" && typeof payload.error === "string") {
+          streamError = payload.error;
+        }
+      };
+
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
+        buffer += decoder.decode(value, { stream: !done }).replace(/\r\n/g, "\n");
 
         const frames = buffer.split("\n\n");
         buffer = frames.pop() || "";
-
-        for (const frame of frames) {
-          let eventName = "message";
-          const dataLines: string[] = [];
-          for (const line of frame.split("\n")) {
-            if (line.startsWith("event:")) eventName = line.slice(6).trim();
-            else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
-          }
-          if (dataLines.length === 0) continue;
-          let payload: Record<string, unknown>;
-          try {
-            payload = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
-          } catch {
-            continue;
-          }
-
-          if (eventName === "meta") {
-            if (typeof payload.model === "string") setModelName(payload.model);
-            if (typeof payload.workspaceIncluded === "boolean") {
-              if (!payload.workspaceIncluded && effectiveScope !== "general" && authRequired) {
-                setWorkspaceAuthorized(false);
-              }
-            }
-            if (payload.knowledgeSummary && typeof payload.knowledgeSummary === "object") {
-              setKnowledgeSummary(payload.knowledgeSummary as KnowledgeSummary);
-            }
-          } else if (eventName === "delta" && typeof payload.text === "string") {
-            const chunk = payload.text;
-            updateLastAssistant((m) => ({ ...m, content: m.content + chunk }));
-          } else if (eventName === "sources" && Array.isArray(payload.sources)) {
-            const sources = payload.sources as ChatSource[];
-            updateLastAssistant((m) => ({ ...m, sources }));
-          } else if (eventName === "done") {
-            const doneModel = typeof payload.model === "string" ? payload.model : modelName;
-            const doneSources = Array.isArray(payload.sources) ? (payload.sources as ChatSource[]) : undefined;
-            updateLastAssistant((m) => ({
-              ...m,
-              provider: `ATLAS Knowledge (${doneModel})`,
-              sources: doneSources && doneSources.length > 0 ? doneSources : m.sources,
-            }));
-          } else if (eventName === "error" && typeof payload.error === "string") {
-            streamError = payload.error;
-          }
+        for (const frame of frames) processFrame(frame);
+        if (done) {
+          if (buffer.trim()) processFrame(buffer);
+          break;
         }
       }
 
-      if (streamError) {
+      if (streamError && activeThreadIdRef.current === requestThreadId) {
         setError(streamError);
         setMessages((prev) => {
           const last = prev[prev.length - 1];
@@ -414,7 +415,7 @@ export function KnowledgeChatbot({
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
         // user stopped generation; preserve partial reply
-      } else {
+      } else if (activeThreadIdRef.current === requestThreadId) {
         const msg = err instanceof Error ? err.message : String(err);
         setError(msg);
         setMessages((prev) => {
@@ -426,8 +427,10 @@ export function KnowledgeChatbot({
         });
       }
     } finally {
-      abortRef.current = null;
-      setStreaming(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setStreaming(false);
+      }
     }
   };
 
@@ -530,11 +533,11 @@ export function KnowledgeChatbot({
 
   const knowledgeLine = (() => {
     if (effectiveScope === "general") {
-      return webSearch ? "General knowledge · Live Google Search" : "General model knowledge";
+      return webSearch ? "General knowledge · Live web search" : "General model knowledge";
     }
     if (!workspaceAuthorized && authRequired) {
       return webSearch
-        ? "General knowledge · Live Google Search (workspace locked)"
+        ? "General knowledge · Live web search (workspace locked)"
         : "General knowledge (workspace locked)";
     }
     if (knowledgeSummary) {
@@ -543,10 +546,10 @@ export function KnowledgeChatbot({
         `${knowledgeSummary.papersCount} ${knowledgeSummary.papersCount === 1 ? "paper" : "papers"}`,
         `${knowledgeSummary.evidenceCount} citations`,
       ];
-      if (webSearch) parts.push("Live Google Search");
+      if (webSearch) parts.push("Live web search");
       return parts.join(" · ");
     }
-    return webSearch ? "All workspace knowledge · Live Google Search" : "All workspace knowledge";
+    return webSearch ? "All workspace knowledge · Live web search" : "All workspace knowledge";
   })();
 
   const containerClass =
@@ -766,9 +769,9 @@ export function KnowledgeChatbot({
           </div>
         )}
 
-        {!geminiEnabled && (
+        {!chatEnabled && (
           <div className="mt-3 rounded-lg border border-[var(--atlas-danger)]/30 bg-[var(--atlas-danger-soft)] px-3 py-2 text-xs text-[var(--atlas-danger)]">
-            Server Gemini configuration is missing. Add GEMINI_API_KEY in Settings &gt; Secrets to enable live chat.
+            Server Groq configuration is missing. Set GROQ_API_KEY in the server environment to enable chat.
           </div>
         )}
       </div>
@@ -787,7 +790,7 @@ export function KnowledgeChatbot({
                   : "One assistant across your projects, papers, and the web"}
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-[var(--atlas-ink-secondary)]">
-                Ask questions about uploaded papers, code repositories, research methodology, mathematics, programming, or current events grounded with live Google Search citations.
+                Ask questions about uploaded papers, code repositories, research methodology, mathematics, programming, or current events with live Groq web search.
               </p>
 
               <div className={`mt-6 grid gap-2.5 ${mode === "drawer" ? "grid-cols-1" : "sm:grid-cols-2"}`}>
@@ -796,7 +799,7 @@ export function KnowledgeChatbot({
                     key={prompt}
                     type="button"
                     onClick={() => void sendMessage(prompt)}
-                    disabled={streaming || !geminiEnabled}
+                    disabled={streaming || !chatEnabled}
                     className="rounded-lg border border-[var(--atlas-border)] bg-[var(--atlas-canvas)] px-3.5 py-3 text-left text-xs leading-relaxed text-[var(--atlas-ink-secondary)] transition hover:border-[var(--atlas-border-strong)] hover:bg-[var(--atlas-surface-subtle)] hover:text-[var(--atlas-ink)] disabled:opacity-50"
                   >
                     {prompt}
@@ -915,7 +918,7 @@ export function KnowledgeChatbot({
                 : "Ask anything about your workspace, papers, code, or the web…"
             }
             rows={2}
-            disabled={!geminiEnabled}
+            disabled={!chatEnabled}
             className="atlas-input min-h-[48px] max-h-[140px] flex-1 resize-none leading-snug"
           />
           {streaming ? (
@@ -929,7 +932,7 @@ export function KnowledgeChatbot({
           ) : (
             <button
               type="submit"
-              disabled={!geminiEnabled || !input.trim()}
+              disabled={!chatEnabled || !input.trim()}
               className="atlas-btn-primary h-[48px] px-5"
             >
               Send

@@ -1,12 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import {
-  getKnowledgeModel,
-  isGeminiEnabled,
-  streamKnowledgeChat,
-  type ChatScope,
-  type ThinkingLevel,
-} from "@/lib/atlas/gemini";
+import { getGroqModel, isGroqEnabled, streamGroqChat } from "@/lib/atlas/groq";
+import type { ChatScope, ThinkingLevel } from "@/lib/atlas/gemini";
 import { buildAllKnowledgeContext, buildAllKnowledgeSummary } from "@/lib/atlas/knowledge";
+import { localChatReply } from "@/lib/atlas/service";
 import { checkRateLimit, clientRateLimitKey } from "@/lib/atlas/rate-limit";
 import { apiToken, getState, isAuthorized, persistState, utcNow } from "@/lib/atlas/store";
 import type { ChatEntry } from "@/lib/atlas/types";
@@ -14,14 +10,51 @@ import type { ChatEntry } from "@/lib/atlas/types";
 const ALLOWED_SCOPES = new Set<ChatScope>(["all", "project", "general"]);
 const ALLOWED_THINKING = new Set<ThinkingLevel>(["minimal", "low", "medium", "high"]);
 
+function localRepositoryAnswer(message: string, projectId: string | null, authorized: boolean, scope: ChatScope) {
+  if (!authorized || scope === "general" || !projectId) return null;
+  if (!/\b(algorithm|algorithms|model|models|method|methods|technique|techniques)\b/i.test(message)) return null;
+  const project = getState().projects[projectId];
+  if (!project?.repo_analysis) return null;
+  return localChatReply(project, message);
+}
+
+function saveFallbackMessage(message: string, reply: string, scope: ChatScope) {
+  const state = getState();
+  const now = utcNow();
+  const existing = state.global_chat || [];
+  existing.push(
+    { role: "user", content: message, scope, created_at: now },
+    { role: "assistant", content: reply, provider: "ATLAS repository evidence (local)", sources: [], scope, created_at: now }
+  );
+  state.global_chat = existing.slice(-40);
+  persistState();
+}
+
+function localAnswerResponse(reply: string, scope: ChatScope, workspaceIncluded: boolean) {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    start(controller) {
+      const send = (event: string, data: unknown) => controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      send("meta", { model: "ATLAS repository evidence (local)", scope, workspaceIncluded, webSearch: false, thinkingLevel: "minimal" });
+      send("delta", { text: reply });
+      send("done", { model: "ATLAS repository evidence (local)", sources: [], workspaceIncluded });
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive" },
+  });
+}
+
 export async function GET(req: NextRequest) {
   const authorized = isAuthorized(req);
   const authRequired = Boolean(apiToken());
   const state = getState();
 
   return NextResponse.json({
-    enabled: isGeminiEnabled(),
-    model: getKnowledgeModel(),
+    enabled: isGroqEnabled(),
+    model: getGroqModel(),
+    provider: "Groq",
     authRequired,
     workspaceAuthorized: authorized,
     knowledgeSummary: authorized ? buildAllKnowledgeSummary() : null,
@@ -60,15 +93,33 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ detail: "Message is too long (max 16,000 characters)" }, { status: 400 });
   }
 
-  if (!isGeminiEnabled()) {
+  const rawScope = typeof body.scope === "string" ? body.scope : "all";
+  const scope: ChatScope = ALLOWED_SCOPES.has(rawScope as ChatScope) ? (rawScope as ChatScope) : "all";
+  const projectId = typeof body.projectId === "string" && body.projectId.trim() ? body.projectId.trim() : null;
+  const authorized = isAuthorized(req);
+  const workspaceIncluded = authorized && scope !== "general";
+
+  const activeProject = projectId ? getState().projects[projectId] : null;
+  const asksAboutRepoAlgorithms = /\b(algorithm|algorithms|model|models|method|methods|technique|techniques)\b/i.test(message);
+  if (
+    authorized && scope !== "general" && activeProject?.repo_analysis?.detected?.models?.length && asksAboutRepoAlgorithms
+  ) {
+    const localAnswer = localChatReply(activeProject, message);
+    saveFallbackMessage(message, localAnswer, scope);
+    return localAnswerResponse(localAnswer, scope, workspaceIncluded);
+  }
+
+  if (!isGroqEnabled()) {
+    const localAnswer = localRepositoryAnswer(message, projectId, authorized, scope);
+    if (localAnswer) {
+      if (authorized) saveFallbackMessage(message, localAnswer, scope);
+      return localAnswerResponse(localAnswer, scope, workspaceIncluded);
+    }
     return NextResponse.json(
-      { detail: "GEMINI_API_KEY is not configured on the server. Add it in Settings > Secrets." },
+      { detail: "GROQ_API_KEY is not configured on the server. Set it in the server environment and restart the app." },
       { status: 503 }
     );
   }
-
-  const rawScope = typeof body.scope === "string" ? body.scope : "all";
-  const scope: ChatScope = ALLOWED_SCOPES.has(rawScope as ChatScope) ? (rawScope as ChatScope) : "all";
 
   const rawThinking = typeof body.thinkingLevel === "string" ? body.thinkingLevel : "medium";
   const thinkingLevel: ThinkingLevel = ALLOWED_THINKING.has(rawThinking as ThinkingLevel)
@@ -76,10 +127,6 @@ export async function POST(req: NextRequest) {
     : "medium";
 
   const webSearch = body.webSearch !== false;
-  const projectId = typeof body.projectId === "string" && body.projectId.trim() ? body.projectId.trim() : null;
-
-  const authorized = isAuthorized(req);
-  const workspaceIncluded = authorized && scope !== "general";
 
   const context = workspaceIncluded
     ? buildAllKnowledgeContext({ query: message, projectId, scope })
@@ -106,7 +153,7 @@ export async function POST(req: NextRequest) {
       };
 
       send("meta", {
-        model: getKnowledgeModel(),
+        model: getGroqModel(),
         scope,
         workspaceIncluded,
         webSearch,
@@ -115,14 +162,13 @@ export async function POST(req: NextRequest) {
       });
 
       try {
-        for await (const evt of streamKnowledgeChat({
+        for await (const evt of streamGroqChat({
           history: clientHistory,
           message,
           context,
           scope,
           workspaceIncluded,
           webSearch,
-          thinkingLevel,
         })) {
           if (evt.type === "delta") {
             send("delta", { text: evt.text });
@@ -138,7 +184,7 @@ export async function POST(req: NextRequest) {
                 {
                   role: "assistant",
                   content: evt.text,
-                  provider: `ATLAS Knowledge (${evt.model})`,
+                  provider: `Groq (${evt.model})`,
                   sources: evt.sources,
                   scope,
                   created_at: now,
@@ -153,11 +199,25 @@ export async function POST(req: NextRequest) {
               workspaceIncluded,
             });
           } else if (evt.type === "error") {
-            send("error", { error: evt.error });
+            const localAnswer = localRepositoryAnswer(message, projectId, authorized, scope);
+            if (localAnswer) {
+              if (authorized) saveFallbackMessage(message, localAnswer, scope);
+              send("delta", { text: localAnswer });
+              send("done", { model: "ATLAS repository evidence (local)", sources: [], workspaceIncluded });
+            } else {
+              send("error", { error: evt.error });
+            }
           }
         }
       } catch (err) {
-        send("error", { error: err instanceof Error ? err.message : String(err) });
+        const localAnswer = localRepositoryAnswer(message, projectId, authorized, scope);
+        if (localAnswer) {
+          if (authorized) saveFallbackMessage(message, localAnswer, scope);
+          send("delta", { text: localAnswer });
+          send("done", { model: "ATLAS repository evidence (local)", sources: [], workspaceIncluded });
+        } else {
+          send("error", { error: err instanceof Error ? err.message : String(err) });
+        }
       } finally {
         controller.close();
       }

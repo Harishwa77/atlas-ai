@@ -29,7 +29,8 @@ import {
   type GeminiComparisonResult,
   type GeminiPaperExtraction,
 } from "./gemini";
-import { extractPdfWithUnpdf, type ExtractedPdf } from "./pdf";
+import { getGroqModel, isGroqEnabled } from "./groq";
+import { extractPdfLocal, type ExtractedPdf } from "./pdf";
 import { ATLAS_VERSION, apiToken, getState, newId, persistState, utcNow } from "./store";
 import type { AnalysisResult, Evidence, LiteratureCheck, LiteratureWork, NewsItem, PaperRecord, ProjectRecord } from "./types";
 
@@ -51,13 +52,17 @@ export function capabilitiesPayload() {
     },
     gemini: { enabled: gem.enabled, model: gem.model },
     embeddings: { enabled: gem.enabled, model: process.env.GEMINI_EMBEDDING_MODEL || "gemini-embedding-2" },
-    chat: { provider: gem.enabled ? "Google Gemini" : "local evidence fallback" },
-    ocr: { available: gem.enabled, engine: gem.enabled ? "Gemini Multimodal PDF" : null },
+    chat: { provider: isGroqEnabled() ? `Groq (${getGroqModel()})` : "local evidence fallback" },
+    ocr: {
+      available: gem.enabled,
+      engine: gem.enabled ? "Gemini Multimodal PDF" : null,
+      setup_hint: gem.enabled ? null : "Set GEMINI_API_KEY in frontend/.env.local and restart the app to enable scanned-PDF OCR.",
+    },
     exports: ["md", "tex", "bib", "docx", "zip"],
     latex_templates: ["article", "neurips", "acl", "ieee"],
     features: [
       "multi-pdf-upload",
-      "unpdf-page-extraction",
+      "local-pdf-text-extraction",
       "gemini-pdf-ocr",
       "llm-verified-extraction",
       "semantic-embeddings-overlap",
@@ -452,10 +457,17 @@ export async function runProjectAnalysis(
     const repoFacts = project.repo_analysis
       ? {
           repo_url: project.repo_analysis.repo_url,
+          description: project.repo_analysis.description,
+          default_branch: project.repo_analysis.default_branch,
           languages: project.repo_analysis.languages,
+          technology_stack: project.repo_analysis.technology_stack,
+          top_level_structure: project.repo_analysis.top_level_structure,
+          entrypoints: project.repo_analysis.entrypoints,
+          inferred_capabilities: project.repo_analysis.inferred_capabilities,
+          scan: project.repo_analysis.scan,
           signals: project.repo_analysis.signals,
           detected: project.repo_analysis.detected,
-          evidence: (project.repo_analysis.evidence || []).slice(0, 20),
+          evidence: (project.repo_analysis.evidence || []).slice(0, 50),
         }
       : null;
     if (isGeminiEnabled()) {
@@ -595,7 +607,7 @@ export async function createPaperFromUpload(
   let extractionNote: string | null = null;
 
   if (lower.endsWith(".pdf")) {
-    pdfMeta = await extractPdfWithUnpdf(content);
+    pdfMeta = await extractPdfLocal(content);
     text = pdfMeta.text;
     pageTexts = pdfMeta.page_texts;
     sections = pdfMeta.sections;
@@ -624,7 +636,7 @@ export async function createPaperFromUpload(
       if (pdfMeta.scanned_or_image_only) {
         extractionNote = isGeminiEnabled()
           ? "Limited plain text detected (scanned/image-only PDF). Re-upload with OCR enabled or paste the abstract/method text."
-          : "This PDF yielded limited plain text (scanned or image-only). Paste the abstract/method text for richer analysis.";
+          : "This PDF yielded limited plain text (scanned or image-only). Add GEMINI_API_KEY to frontend/.env.local and restart to enable OCR, or paste the abstract/method text.";
       } else {
         extractionNote = `PDF text extracted via ${pdfMeta.engine}: ${pdfMeta.extracted_pages}/${pdfMeta.total_pages} pages, ${sections.length} section heading(s); page-level citations enabled.`;
       }
@@ -819,6 +831,10 @@ export function buildChatContext(project: ProjectRecord): string {
     return `- ${p.title}: methods=${JSON.stringify((s.methods || []).slice(0, 6))}, datasets=${JSON.stringify((s.datasets || []).slice(0, 6))}, metrics=${JSON.stringify((s.metrics || []).slice(0, 6))}, reported_results=${JSON.stringify((s.reported_results || []).slice(0, 4))}, claims=${JSON.stringify((s.reported_claims || []).slice(0, 2))}`;
   });
   const repo = project.repo_analysis;
+  const repoAlgorithmEvidence = (repo?.evidence || [])
+    .filter((e) => e.label?.startsWith("models:"))
+    .slice(0, 32)
+    .map((e) => `- ${e.locator}: ${e.snippet}`);
   const evLines = collectEvidence(project, null, null, 40).map(
     (e) => `- [${e.kind}] ${e.locator}: ${String(e.snippet || "").slice(0, 220)}`
   );
@@ -827,7 +843,13 @@ export function buildChatContext(project: ProjectRecord): string {
     `Research question: ${project.research_question || "n/a"}`,
     `Overview: ${summary?.overview || "No analysis run yet."}`,
     "PAPERS:\n" + (paperLines.join("\n") || "- none"),
-    `REPO: ${repo?.repo_url || "none"} | files=${repo?.file_count ?? 0} | languages=${JSON.stringify((repo?.languages || []).slice(0, 8))} | signals=${JSON.stringify(repo?.signals || {})}`,
+    `REPO: ${repo?.repo_url || "none"} | description=${repo?.description || "n/a"} | branch=${repo?.default_branch || "n/a"} | files=${repo?.file_count ?? 0} | scanned_text_files=${repo?.scan?.files_read ?? 0}/${repo?.scan?.text_candidate_count ?? 0} | languages=${JSON.stringify((repo?.languages || []).slice(0, 12))} | stack=${JSON.stringify(repo?.technology_stack || [])} | signals=${JSON.stringify(repo?.signals || {})}`,
+    `REPOSITORY STRUCTURE: ${JSON.stringify(repo?.top_level_structure || [])}`,
+    `REPOSITORY ENTRY POINTS: ${JSON.stringify(repo?.entrypoints || [])}`,
+    `REPOSITORY CAPABILITIES: ${JSON.stringify(repo?.inferred_capabilities || [])}`,
+    `REPOSITORY ALGORITHM / MODEL TERMS: ${JSON.stringify(repo?.detected?.models || [])}`,
+    "REPOSITORY ALGORITHM SOURCE EVIDENCE:\n" + (repoAlgorithmEvidence.join("\n") || "- No matching algorithm/model keyword evidence was found in scanned files."),
+    `REPOSITORY SUMMARY: ${repo?.research_summary || "none"}`,
     "ALIGNMENT:\n" +
       ((analysis?.alignment || [])
         .slice(0, 30)
@@ -850,6 +872,20 @@ export function buildChatContext(project: ProjectRecord): string {
 export function localChatReply(project: ProjectRecord, message: string): string {
   const summary = project.analysis?.executive_summary;
   const q = message.toLowerCase();
+  if (/\b(algorithm|algorithms|model|models|method|methods|technique|techniques)\b/.test(q)) {
+    const repo = project.repo_analysis;
+    if (!repo) return "I don’t have a repository scan for this project yet. Connect a GitHub repository or upload its ZIP first.";
+    const methods = repo.detected?.models || [];
+    const evidence = (repo.evidence || []).filter((item) => item.label?.startsWith("models:"));
+    if (methods.length === 0) {
+      return `I couldn’t identify algorithm or model names in the scanned repository text. The scan read ${repo.scan?.files_read ?? 0} of ${repo.scan?.text_candidate_count ?? 0} eligible files. Check key files such as ${(repo.key_files || []).slice(0, 8).join(", ") || "the README and source entry points"}.`;
+    }
+    const rows = methods.slice(0, 20).map((method) => {
+      const refs = evidence.filter((item) => item.label === `models:${method}`).slice(0, 3);
+      return `- **${method}**${refs.length ? ` — mentioned at ${refs.map((item) => item.locator).join(", ")}` : " — mentioned in scanned repository text"}`;
+    });
+    return `**Algorithm and model terms found in the repository scan**\n${rows.join("\n")}\n\nThese are static text matches, not proof that each method is active in the runtime path. Verify the cited code before describing them as implemented.`;
+  }
   if (/implement|built|done|covered/.test(q)) {
     const items = (summary?.implemented || []) as { item?: string; paper?: string }[];
     return (
@@ -888,7 +924,7 @@ export function localChatReply(project: ProjectRecord, message: string): string 
   }
   return (
     (summary?.overview || "No analysis run yet.") +
-    "\n\nAsk me: *what is implemented?*, *what is missing?*, *what are the innovations?*, *how do I publish this?*, or *summarize the papers*. Set `GEMINI_API_KEY` on the server for free-form evidence-grounded Gemini replies."
+    "\n\nAsk me: *what is implemented?*, *what is missing?*, *what are the innovations?*, *how do I publish this?*, or *summarize the papers*. Set `GROQ_API_KEY` on the server for free-form evidence-grounded Groq replies."
   );
 }
 
